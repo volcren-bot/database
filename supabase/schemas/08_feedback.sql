@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS "feedback"."scores" (
 
 COMMENT ON TABLE "feedback"."scores" IS 'Internal 1-10 scores. Written only by feedback.score_session; authors see aggregates through feedback.score_summary.';
 
--- A bug report on one session; the attachments are cleared after 90 days by clear_old_attachments
+-- The bug report on one session; sending again replaces it. The attachments are cleared after 90 days by clear_old_attachments
 CREATE TABLE IF NOT EXISTS "feedback"."reports" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "script_id" "uuid" NOT NULL,
@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS "feedback"."reports" (
     CONSTRAINT "reports_diagnostics_check" CHECK ((("diagnostics" IS NULL) OR ("pg_column_size"("diagnostics") <= 16384)))
 );
 
-COMMENT ON TABLE "feedback"."reports" IS 'Bug reports. Written only by feedback.report_session. Visible to the reporter, the script author, the assigned tester and moderator+; clients may change status and assigned_to only.';
+COMMENT ON TABLE "feedback"."reports" IS 'Bug reports, one per session. Written only by feedback.report_session, which replaces the session''s earlier report. Visible to the reporter, the script author, the assigned tester and moderator+; clients may change status and assigned_to only.';
 
 -- Keys
 
@@ -67,6 +67,9 @@ ALTER TABLE ONLY "feedback"."scores"
 
 ALTER TABLE ONLY "feedback"."reports"
     ADD CONSTRAINT "reports_pkey" PRIMARY KEY ("id");
+
+ALTER TABLE ONLY "feedback"."reports"
+    ADD CONSTRAINT "reports_session_id_key" UNIQUE ("session_id");
 
 ALTER TABLE ONLY "feedback"."reports"
     ADD CONSTRAINT "reports_script_id_fkey" FOREIGN KEY ("script_id") REFERENCES "scripts"."scripts"("id") ON DELETE CASCADE;
@@ -109,15 +112,16 @@ BEGIN
 END;
 $$;
 
--- The user's sessions of the last 24 hours, newest first, with their score of the script and how many reports they sent on each
-CREATE OR REPLACE FUNCTION "feedback"."recent_sessions"("p_user" "uuid") RETURNS TABLE ("session_id" "uuid", "script_id" "uuid", "title" "text", "url" "text", "revision" integer, "started_at" timestamp with time zone, "ended_at" timestamp with time zone, "score" smallint, "reports" integer)
+-- The user's sessions of the last 24 hours, newest first, with their score of the script, whether the session ran long enough to score and whether they reported it
+CREATE OR REPLACE FUNCTION "feedback"."recent_sessions"("p_user" "uuid") RETURNS TABLE ("session_id" "uuid", "script_id" "uuid", "title" "text", "url" "text", "revision" integer, "started_at" timestamp with time zone, "ended_at" timestamp with time zone, "score" smallint, "scorable" boolean, "reported" boolean)
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     SET "row_security" TO 'off'
     AS $$
   SELECT s.id, s.script_id, sc.title, sc.url, s.revision, s.started_at, s.ended_at,
     (SELECT f.score FROM feedback.scores f WHERE f.script_id = s.script_id AND f.user_id = p_user),
-    (SELECT count(*)::integer FROM feedback.reports r WHERE r.session_id = s.id)
+    s.charged_minutes >= 60,
+    EXISTS (SELECT 1 FROM feedback.reports r WHERE r.session_id = s.id)
   FROM payments.sessions s
   JOIN scripts.scripts sc ON sc.id = s.script_id
   WHERE s.user_id = p_user AND COALESCE(s.ended_at, now()) >= now() - interval '24 hours'
@@ -125,7 +129,7 @@ CREATE OR REPLACE FUNCTION "feedback"."recent_sessions"("p_user" "uuid") RETURNS
   LIMIT 50;
 $$;
 
--- Scores the session's script 1-10, replacing the user's earlier score of it
+-- Scores the session's script 1-10, replacing the user's earlier score of it; the session must have billed an hour
 CREATE OR REPLACE FUNCTION "feedback"."score_session"("p_user" "uuid", "p_session" "uuid", "p_score" integer) RETURNS "void"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -142,6 +146,9 @@ BEGIN
   END IF;
 
   v_session := feedback.recent_session(p_user, p_session);
+  IF v_session.charged_minutes < 60 THEN
+    RAISE EXCEPTION 'session shorter than an hour' USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
 
   INSERT INTO feedback.scores AS f (script_id, user_id, session_id, revision, score)
   VALUES (v_session.script_id, p_user, v_session.id, v_session.revision, p_score)
@@ -150,7 +157,7 @@ BEGIN
 END;
 $$;
 
--- Files a bug report on the session; at most 5 an hour per user. An empty log is stored as none.
+-- Files the session's bug report, or replaces the one sent before; at most 5 new ones an hour per user. An empty log is stored as none.
 CREATE OR REPLACE FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") RETURNS "uuid"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -167,13 +174,16 @@ BEGIN
   v_session := feedback.recent_session(p_user, p_session);
 
   PERFORM pg_advisory_xact_lock(hashtext('feedback.reports.' || p_user::text));
-  IF (SELECT count(*) FROM feedback.reports r WHERE r.user_id = p_user AND r.created_at > now() - interval '1 hour') >= 5 THEN
+  IF NOT EXISTS (SELECT 1 FROM feedback.reports r WHERE r.session_id = v_session.id)
+    AND (SELECT count(*) FROM feedback.reports r WHERE r.user_id = p_user AND r.created_at > now() - interval '1 hour') >= 5 THEN
     RAISE EXCEPTION 'too many reports' USING ERRCODE = 'program_limit_exceeded';
   END IF;
 
-  INSERT INTO feedback.reports (script_id, user_id, session_id, revision, description, log, snapshot, diagnostics)
+  INSERT INTO feedback.reports AS f (script_id, user_id, session_id, revision, description, log, snapshot, diagnostics)
   VALUES (v_session.script_id, p_user, v_session.id, v_session.revision, COALESCE(btrim(p_description), ''), NULLIF(p_log, ''), p_snapshot, p_diagnostics)
-  RETURNING id INTO v_id;
+  ON CONFLICT (session_id) DO UPDATE
+    SET description = EXCLUDED.description, log = EXCLUDED.log, snapshot = EXCLUDED.snapshot, diagnostics = EXCLUDED.diagnostics
+  RETURNING f.id INTO v_id;
 
   RETURN v_id;
 END;
