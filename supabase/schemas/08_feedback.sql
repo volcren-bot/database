@@ -1,4 +1,4 @@
--- Schema feedback: internal script scores and bug reports, sent by the loader through the API
+-- Schema feedback: internal script scores, and bug reports and feature requests about scripts, the SDK, the client and the website
 
 
 CREATE SCHEMA IF NOT EXISTS "feedback";
@@ -10,6 +10,18 @@ CREATE TYPE "feedback"."report_status" AS ENUM (
     'in_progress',
     'resolved',
     'rejected'
+);
+
+CREATE TYPE "feedback"."report_kind" AS ENUM (
+    'bug',
+    'feature'
+);
+
+CREATE TYPE "feedback"."report_target" AS ENUM (
+    'script',
+    'sdk',
+    'client',
+    'website'
 );
 
 -- Tables
@@ -28,13 +40,15 @@ CREATE TABLE IF NOT EXISTS "feedback"."scores" (
 
 COMMENT ON TABLE "feedback"."scores" IS 'Internal 1-10 scores. Written only by feedback.score_session; authors see aggregates through feedback.score_summary.';
 
--- The bug report on one session; sending again replaces it. The attachments are cleared after 90 days by clear_old_attachments
+-- A bug report or feature request, from a run (one of each per session; sending again replaces it) or without one. The attachments are cleared after 90 days by clear_old_attachments
 CREATE TABLE IF NOT EXISTS "feedback"."reports" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
-    "script_id" "uuid" NOT NULL,
+    "kind" "feedback"."report_kind" NOT NULL,
+    "target" "feedback"."report_target" NOT NULL,
+    "script_id" "uuid",
     "user_id" "uuid" NOT NULL,
-    "session_id" "uuid" NOT NULL,
-    "revision" integer NOT NULL,
+    "session_id" "uuid",
+    "revision" integer,
     "description" "text" DEFAULT ''::"text" NOT NULL,
     "log" "text",
     "snapshot" "jsonb",
@@ -46,10 +60,12 @@ CREATE TABLE IF NOT EXISTS "feedback"."reports" (
     CONSTRAINT "reports_description_check" CHECK (("char_length"("description") <= 2000)),
     CONSTRAINT "reports_log_check" CHECK ((("log" IS NULL) OR ("octet_length"("log") <= 262144))),
     CONSTRAINT "reports_snapshot_check" CHECK ((("snapshot" IS NULL) OR ("pg_column_size"("snapshot") <= 65536))),
-    CONSTRAINT "reports_diagnostics_check" CHECK ((("diagnostics" IS NULL) OR ("pg_column_size"("diagnostics") <= 16384)))
+    CONSTRAINT "reports_diagnostics_check" CHECK ((("diagnostics" IS NULL) OR ("pg_column_size"("diagnostics") <= 16384))),
+    CONSTRAINT "reports_script_target_check" CHECK ((("target" <> 'script'::"feedback"."report_target") OR ("script_id" IS NOT NULL))),
+    CONSTRAINT "reports_session_check" CHECK (((("session_id" IS NULL) = ("revision" IS NULL)) AND (("session_id" IS NULL) OR ("script_id" IS NOT NULL))))
 );
 
-COMMENT ON TABLE "feedback"."reports" IS 'Bug reports, one per session. Written only by feedback.report_session, which replaces the session''s earlier report. Visible to the reporter, the script author, the assigned tester and moderator+; clients may change status and assigned_to only.';
+COMMENT ON TABLE "feedback"."reports" IS 'Bug reports and feature requests. Written only by feedback.report_session (one of each kind per session, replaced on resend) and feedback.file_report. Visible to the reporter, the script author, the assignee and tester+; clients may change status, assigned_to, kind and target only.';
 
 -- Keys
 
@@ -69,7 +85,7 @@ ALTER TABLE ONLY "feedback"."reports"
     ADD CONSTRAINT "reports_pkey" PRIMARY KEY ("id");
 
 ALTER TABLE ONLY "feedback"."reports"
-    ADD CONSTRAINT "reports_session_id_key" UNIQUE ("session_id");
+    ADD CONSTRAINT "reports_session_id_kind_key" UNIQUE ("session_id", "kind");
 
 ALTER TABLE ONLY "feedback"."reports"
     ADD CONSTRAINT "reports_script_id_fkey" FOREIGN KEY ("script_id") REFERENCES "scripts"."scripts"("id") ON DELETE CASCADE;
@@ -112,8 +128,8 @@ BEGIN
 END;
 $$;
 
--- The user's sessions of the last 24 hours, newest first, with their score of the script, whether the session ran long enough to score and whether they reported it
-CREATE OR REPLACE FUNCTION "feedback"."recent_sessions"("p_user" "uuid") RETURNS TABLE ("session_id" "uuid", "script_id" "uuid", "title" "text", "url" "text", "revision" integer, "started_at" timestamp with time zone, "ended_at" timestamp with time zone, "score" smallint, "scorable" boolean, "reported" boolean)
+-- The user's sessions of the last 24 hours, newest first, with their score of the script, whether the session ran long enough to score and whether they reported a bug or requested a feature from it
+CREATE OR REPLACE FUNCTION "feedback"."recent_sessions"("p_user" "uuid") RETURNS TABLE ("session_id" "uuid", "script_id" "uuid", "title" "text", "url" "text", "revision" integer, "started_at" timestamp with time zone, "ended_at" timestamp with time zone, "score" smallint, "scorable" boolean, "bug_reported" boolean, "feature_requested" boolean)
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     SET "row_security" TO 'off'
@@ -121,7 +137,8 @@ CREATE OR REPLACE FUNCTION "feedback"."recent_sessions"("p_user" "uuid") RETURNS
   SELECT s.id, s.script_id, sc.title, sc.url, s.revision, s.started_at, s.ended_at,
     (SELECT f.score FROM feedback.scores f WHERE f.script_id = s.script_id AND f.user_id = p_user),
     s.charged_minutes >= 60,
-    EXISTS (SELECT 1 FROM feedback.reports r WHERE r.session_id = s.id)
+    EXISTS (SELECT 1 FROM feedback.reports r WHERE r.session_id = s.id AND r.kind = 'bug'),
+    EXISTS (SELECT 1 FROM feedback.reports r WHERE r.session_id = s.id AND r.kind = 'feature')
   FROM payments.sessions s
   JOIN scripts.scripts sc ON sc.id = s.script_id
   WHERE s.user_id = p_user AND COALESCE(s.ended_at, now()) >= now() - interval '24 hours'
@@ -157,33 +174,85 @@ BEGIN
 END;
 $$;
 
--- Files the session's bug report, or replaces the one sent before; at most 5 new ones an hour per user. An empty log is stored as none.
-CREATE OR REPLACE FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") RETURNS "uuid"
+CREATE OR REPLACE FUNCTION "feedback"."check_report_limit"("p_user" "uuid") RETURNS "void"
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('feedback.reports.' || p_user::text));
+  IF (SELECT count(*) FROM feedback.reports r WHERE r.user_id = p_user AND r.created_at > now() - interval '1 hour') >= 5 THEN
+    RAISE EXCEPTION 'too many reports' USING ERRCODE = 'program_limit_exceeded';
+  END IF;
+END;
+$$;
+
+-- Files the session's bug report or feature request about its script, the SDK or the client, or replaces the one of that kind sent before, keeping its status, assignee and target. A feature request needs a description. An empty log is stored as none.
+CREATE OR REPLACE FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") RETURNS "uuid"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     SET "row_security" TO 'off'
     AS $$
 DECLARE
   v_session payments.sessions;
+  v_description text := COALESCE(btrim(p_description), '');
   v_id uuid;
 BEGIN
   IF profiles.is_banned(p_user) THEN
     RAISE EXCEPTION 'account banned' USING ERRCODE = 'insufficient_privilege';
   END IF;
+  IF p_kind IS NULL OR p_target IS NULL OR p_target = 'website' THEN
+    RAISE EXCEPTION 'a run is reported against its script, the SDK or the client' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_kind = 'feature' AND v_description = '' THEN
+    RAISE EXCEPTION 'describe the feature' USING ERRCODE = 'check_violation';
+  END IF;
 
   v_session := feedback.recent_session(p_user, p_session);
 
-  PERFORM pg_advisory_xact_lock(hashtext('feedback.reports.' || p_user::text));
-  IF NOT EXISTS (SELECT 1 FROM feedback.reports r WHERE r.session_id = v_session.id)
-    AND (SELECT count(*) FROM feedback.reports r WHERE r.user_id = p_user AND r.created_at > now() - interval '1 hour') >= 5 THEN
-    RAISE EXCEPTION 'too many reports' USING ERRCODE = 'program_limit_exceeded';
+  IF NOT EXISTS (SELECT 1 FROM feedback.reports r WHERE r.session_id = v_session.id AND r.kind = p_kind) THEN
+    PERFORM feedback.check_report_limit(p_user);
   END IF;
 
-  INSERT INTO feedback.reports AS f (script_id, user_id, session_id, revision, description, log, snapshot, diagnostics)
-  VALUES (v_session.script_id, p_user, v_session.id, v_session.revision, COALESCE(btrim(p_description), ''), NULLIF(p_log, ''), p_snapshot, p_diagnostics)
-  ON CONFLICT (session_id) DO UPDATE
+  INSERT INTO feedback.reports AS f (kind, target, script_id, user_id, session_id, revision, description, log, snapshot, diagnostics)
+  VALUES (p_kind, p_target, v_session.script_id, p_user, v_session.id, v_session.revision, v_description, NULLIF(p_log, ''), p_snapshot, p_diagnostics)
+  ON CONFLICT (session_id, kind) DO UPDATE
     SET description = EXCLUDED.description, log = EXCLUDED.log, snapshot = EXCLUDED.snapshot, diagnostics = EXCLUDED.diagnostics
   RETURNING f.id INTO v_id;
+
+  RETURN v_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION "feedback"."file_report"("p_user" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_script" "uuid", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") RETURNS "uuid"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    SET "row_security" TO 'off'
+    AS $$
+DECLARE
+  v_description text := COALESCE(btrim(p_description), '');
+  v_id uuid;
+BEGIN
+  IF profiles.is_banned(p_user) THEN
+    RAISE EXCEPTION 'account banned' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF p_kind IS NULL OR p_target IS NULL THEN
+    RAISE EXCEPTION 'kind and target are required' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF (p_target = 'script') <> (p_script IS NOT NULL) THEN
+    RAISE EXCEPTION 'only script reports name a script' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_script IS NOT NULL AND NOT scripts.can_view(p_user, p_script) THEN
+    RAISE EXCEPTION 'script not found' USING ERRCODE = 'no_data_found';
+  END IF;
+  IF v_description = '' THEN
+    RAISE EXCEPTION 'describe the problem or the feature' USING ERRCODE = 'check_violation';
+  END IF;
+
+  PERFORM feedback.check_report_limit(p_user);
+
+  INSERT INTO feedback.reports (kind, target, script_id, user_id, description, log, snapshot, diagnostics)
+  VALUES (p_kind, p_target, p_script, p_user, v_description, NULLIF(p_log, ''), p_snapshot, p_diagnostics)
+  RETURNING id INTO v_id;
 
   RETURN v_id;
 END;
@@ -208,32 +277,32 @@ $$;
 
 -- Functions for the webapp (authenticated)
 
--- Whether the caller may read the report: reporter, author, assigned tester or moderator+
+-- Whether the caller may read the report: reporter, author of its script (even once moved off the script), assignee or tester+
 CREATE OR REPLACE FUNCTION "feedback"."can_view_report"("r" "feedback"."reports") RETURNS boolean
     LANGUAGE "sql" STABLE
     SET "search_path" TO ''
     AS $$
   SELECT auth.uid() IS NOT NULL AND (
     r.user_id = auth.uid()
-    OR r.assigned_to = auth.uid()
+    OR r.assigned_to IS NOT DISTINCT FROM auth.uid()
     OR scripts.is_author(auth.uid(), r.script_id)
-    OR profiles.min_role(auth.uid(), 'moderator'::profiles.roles)
+    OR profiles.min_role(auth.uid(), 'tester'::profiles.roles)
   );
 $$;
 
--- Whether the caller may change the report's status: author, assigned tester or moderator+
+-- Whether the caller may change the report's status: assignee, author of a script report or moderator+
 CREATE OR REPLACE FUNCTION "feedback"."can_manage_report"("r" "feedback"."reports") RETURNS boolean
     LANGUAGE "sql" STABLE
     SET "search_path" TO ''
     AS $$
   SELECT auth.uid() IS NOT NULL AND (
-    r.assigned_to = auth.uid()
-    OR scripts.is_author(auth.uid(), r.script_id)
+    r.assigned_to IS NOT DISTINCT FROM auth.uid()
+    OR (r.target = 'script'::feedback.report_target AND scripts.is_author(auth.uid(), r.script_id))
     OR profiles.min_role(auth.uid(), 'moderator'::profiles.roles)
   );
 $$;
 
--- Clients change status and assigned_to only; reassigning takes the author or moderator+, and the assignee must be tester+
+-- Clients change status, assigned_to, kind and target only. The status takes can_manage_report; assigning takes the author of a script report or moderator+, and the assignee must be tester+; kind and target take tester+
 CREATE OR REPLACE FUNCTION "feedback"."tr_reports_pre_update"() RETURNS "trigger"
     LANGUAGE "plpgsql"
     SET "search_path" TO ''
@@ -244,15 +313,24 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF NEW.id <> OLD.id OR NEW.script_id <> OLD.script_id OR NEW.user_id <> OLD.user_id OR NEW.session_id <> OLD.session_id
-    OR NEW.revision <> OLD.revision OR NEW.description <> OLD.description OR NEW.log IS DISTINCT FROM OLD.log
+  IF NEW.id <> OLD.id OR NEW.script_id IS DISTINCT FROM OLD.script_id OR NEW.user_id <> OLD.user_id
+    OR NEW.session_id IS DISTINCT FROM OLD.session_id OR NEW.revision IS DISTINCT FROM OLD.revision
+    OR NEW.description <> OLD.description OR NEW.log IS DISTINCT FROM OLD.log
     OR NEW.snapshot IS DISTINCT FROM OLD.snapshot OR NEW.diagnostics IS DISTINCT FROM OLD.diagnostics
     OR NEW.created_at <> OLD.created_at THEN
-    RAISE EXCEPTION 'only status and assigned_to can change' USING ERRCODE = 'insufficient_privilege';
+    RAISE EXCEPTION 'only status, assigned_to, kind and target can change' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  IF (NEW.kind <> OLD.kind OR NEW.target <> OLD.target) AND NOT profiles.min_role(auth.uid(), 'tester'::profiles.roles) THEN
+    RAISE EXCEPTION 'only testers can move a report' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  IF NEW.status <> OLD.status AND NOT feedback.can_manage_report(OLD) THEN
+    RAISE EXCEPTION 'only the assignee, the script''s author or a moderator can change the status' USING ERRCODE = 'insufficient_privilege';
   END IF;
 
   IF NEW.assigned_to IS DISTINCT FROM OLD.assigned_to THEN
-    IF NOT (scripts.is_author(auth.uid(), OLD.script_id) OR profiles.min_role(auth.uid(), 'moderator'::profiles.roles)) THEN
+    IF NOT ((OLD.target = 'script' AND scripts.is_author(auth.uid(), OLD.script_id)) OR profiles.min_role(auth.uid(), 'moderator'::profiles.roles)) THEN
       RAISE EXCEPTION 'only the author or a moderator can assign a report' USING ERRCODE = 'insufficient_privilege';
     END IF;
     IF NEW.assigned_to IS NOT NULL AND NOT profiles.min_role(NEW.assigned_to, 'tester'::profiles.roles) THEN
@@ -287,20 +365,24 @@ BEGIN
 END;
 $$;
 
--- The reports the caller may see, newest first and without attachments, with the reporter's and assignee's usernames
-CREATE OR REPLACE FUNCTION "feedback"."list_reports"("p_script" "uuid" DEFAULT NULL::"uuid") RETURNS TABLE ("id" "uuid", "script_id" "uuid", "script_title" "text", "script_url" "text", "user_id" "uuid", "username" "text", "session_id" "uuid", "revision" integer, "description" "text", "has_log" boolean, "has_snapshot" boolean, "has_diagnostics" boolean, "status" "feedback"."report_status", "assigned_to" "uuid", "assignee" "text", "created_at" timestamp with time zone, "updated_at" timestamp with time zone)
+-- The reports the caller may see, filtered by any of script, kind, target and status, newest first and without attachments, with the reporter's and assignee's usernames
+CREATE OR REPLACE FUNCTION "feedback"."list_reports"("p_script" "uuid" DEFAULT NULL::"uuid", "p_kind" "feedback"."report_kind" DEFAULT NULL::"feedback"."report_kind", "p_target" "feedback"."report_target" DEFAULT NULL::"feedback"."report_target", "p_status" "feedback"."report_status" DEFAULT NULL::"feedback"."report_status") RETURNS TABLE ("id" "uuid", "kind" "feedback"."report_kind", "target" "feedback"."report_target", "script_id" "uuid", "script_title" "text", "script_url" "text", "user_id" "uuid", "username" "text", "session_id" "uuid", "revision" integer, "description" "text", "has_log" boolean, "has_snapshot" boolean, "has_diagnostics" boolean, "status" "feedback"."report_status", "assigned_to" "uuid", "assignee" "text", "created_at" timestamp with time zone, "updated_at" timestamp with time zone)
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     SET "row_security" TO 'off'
     AS $$
-  SELECT r.id, r.script_id, s.title, s.url, r.user_id, u.username, r.session_id, r.revision, r.description,
+  SELECT r.id, r.kind, r.target, r.script_id, s.title, s.url, r.user_id, u.username, r.session_id, r.revision, r.description,
     r.log IS NOT NULL, r.snapshot IS NOT NULL, r.diagnostics IS NOT NULL,
     r.status, r.assigned_to, a.username, r.created_at, r.updated_at
   FROM feedback.reports r
-  JOIN scripts.scripts s ON s.id = r.script_id
+  LEFT JOIN scripts.scripts s ON s.id = r.script_id
   JOIN profiles.profiles u ON u.id = r.user_id
   LEFT JOIN profiles.profiles a ON a.id = r.assigned_to
-  WHERE (p_script IS NULL OR r.script_id = p_script) AND feedback.can_view_report(r)
+  WHERE (p_script IS NULL OR r.script_id = p_script)
+    AND (p_kind IS NULL OR r.kind = p_kind)
+    AND (p_target IS NULL OR r.target = p_target)
+    AND (p_status IS NULL OR r.status = p_status)
+    AND feedback.can_view_report(r)
   ORDER BY r.created_at DESC
   LIMIT 200;
 $$;
@@ -320,6 +402,22 @@ CREATE OR REPLACE FUNCTION "feedback"."list_testers"() RETURNS TABLE ("id" "uuid
   LIMIT 200;
 $$;
 
+CREATE OR REPLACE FUNCTION "feedback"."submit_report"("p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_script" "uuid", "p_description" "text") RETURNS "uuid"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    SET "row_security" TO 'off'
+    AS $$
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'not allowed' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF p_target <> 'website' AND p_kind <> 'feature' THEN
+    RAISE EXCEPTION 'report bugs in scripts, the SDK and the client from the loader' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN feedback.file_report(auth.uid(), p_kind, p_target, p_script, p_description, NULL, NULL, NULL);
+END;
+$$;
+
 -- RLS
 
 ALTER TABLE "feedback"."scores" ENABLE ROW LEVEL SECURITY;
@@ -332,7 +430,8 @@ CREATE POLICY "SELECT for ALLOWED" ON "feedback"."reports" FOR SELECT TO "authen
     USING ("feedback"."can_view_report"("reports"));
 
 CREATE POLICY "UPDATE for ALLOWED" ON "feedback"."reports" FOR UPDATE TO "authenticated"
-    USING ("feedback"."can_manage_report"("reports")) WITH CHECK ("feedback"."can_manage_report"("reports"));
+    USING (("feedback"."can_manage_report"("reports") OR "profiles"."min_role"("profiles"."uid"(), 'tester'::"profiles"."roles")))
+    WITH CHECK (("feedback"."can_manage_report"("reports") OR "profiles"."min_role"("profiles"."uid"(), 'tester'::"profiles"."roles")));
 
 CREATE POLICY "DELETE for OWNER and MODERATOR" ON "feedback"."reports" FOR DELETE TO "authenticated"
     USING (("user_id" = "profiles"."uid"()) OR "profiles"."min_role"("profiles"."uid"(), 'moderator'::"profiles"."roles"));
@@ -347,29 +446,34 @@ GRANT ALL ON TABLE "feedback"."scores" TO "service_role";
 
 REVOKE ALL ON TABLE "feedback"."reports" FROM "anon", "authenticated";
 GRANT SELECT, DELETE ON TABLE "feedback"."reports" TO "authenticated";
-GRANT UPDATE ("status", "assigned_to") ON TABLE "feedback"."reports" TO "authenticated";
+GRANT UPDATE ("status", "assigned_to", "kind", "target") ON TABLE "feedback"."reports" TO "authenticated";
 GRANT ALL ON TABLE "feedback"."reports" TO "service_role";
 
 REVOKE ALL ON FUNCTION "feedback"."recent_session"("p_user" "uuid", "p_session" "uuid") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "feedback"."recent_sessions"("p_user" "uuid") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "feedback"."score_session"("p_user" "uuid", "p_session" "uuid", "p_score" integer) FROM PUBLIC, "anon", "authenticated";
-REVOKE ALL ON FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") FROM PUBLIC, "anon", "authenticated";
+REVOKE ALL ON FUNCTION "feedback"."check_report_limit"("p_user" "uuid") FROM PUBLIC, "anon", "authenticated";
+REVOKE ALL ON FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") FROM PUBLIC, "anon", "authenticated";
+REVOKE ALL ON FUNCTION "feedback"."file_report"("p_user" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_script" "uuid", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "feedback"."clear_old_attachments"() FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "feedback"."tr_reports_pre_update"() FROM PUBLIC, "anon", "authenticated";
 GRANT EXECUTE ON FUNCTION "feedback"."recent_session"("p_user" "uuid", "p_session" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."recent_sessions"("p_user" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."score_session"("p_user" "uuid", "p_session" "uuid", "p_score" integer) TO "service_role";
-GRANT EXECUTE ON FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") TO "service_role";
+GRANT EXECUTE ON FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") TO "service_role";
+GRANT EXECUTE ON FUNCTION "feedback"."file_report"("p_user" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_script" "uuid", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") TO "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."clear_old_attachments"() TO "service_role";
 
 -- Called by the policies (TO authenticated)
 REVOKE ALL ON FUNCTION "feedback"."can_view_report"("r" "feedback"."reports") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."can_manage_report"("r" "feedback"."reports") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."score_summary"("p_script" "uuid") FROM PUBLIC, "anon";
-REVOKE ALL ON FUNCTION "feedback"."list_reports"("p_script" "uuid") FROM PUBLIC, "anon";
+REVOKE ALL ON FUNCTION "feedback"."list_reports"("p_script" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_status" "feedback"."report_status") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."list_testers"() FROM PUBLIC, "anon";
+REVOKE ALL ON FUNCTION "feedback"."submit_report"("p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_script" "uuid", "p_description" "text") FROM PUBLIC, "anon";
 GRANT EXECUTE ON FUNCTION "feedback"."can_view_report"("r" "feedback"."reports") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."can_manage_report"("r" "feedback"."reports") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."score_summary"("p_script" "uuid") TO "authenticated", "service_role";
-GRANT EXECUTE ON FUNCTION "feedback"."list_reports"("p_script" "uuid") TO "authenticated", "service_role";
+GRANT EXECUTE ON FUNCTION "feedback"."list_reports"("p_script" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_status" "feedback"."report_status") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."list_testers"() TO "authenticated", "service_role";
+GRANT EXECUTE ON FUNCTION "feedback"."submit_report"("p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_script" "uuid", "p_description" "text") TO "authenticated";
