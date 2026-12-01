@@ -223,7 +223,7 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION "feedback"."file_report"("p_user" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_script" "uuid", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") RETURNS "uuid"
+CREATE OR REPLACE FUNCTION "feedback"."file_report"("p_user" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb", "p_script" "uuid" DEFAULT NULL::"uuid") RETURNS "uuid"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     SET "row_security" TO 'off'
@@ -365,8 +365,8 @@ BEGIN
 END;
 $$;
 
--- The reports the caller may see, filtered by any of script, kind, target and status, newest first and without attachments, with the reporter's and assignee's usernames
-CREATE OR REPLACE FUNCTION "feedback"."list_reports"("p_script" "uuid" DEFAULT NULL::"uuid", "p_kind" "feedback"."report_kind" DEFAULT NULL::"feedback"."report_kind", "p_target" "feedback"."report_target" DEFAULT NULL::"feedback"."report_target", "p_status" "feedback"."report_status" DEFAULT NULL::"feedback"."report_status") RETURNS TABLE ("id" "uuid", "kind" "feedback"."report_kind", "target" "feedback"."report_target", "script_id" "uuid", "script_title" "text", "script_url" "text", "user_id" "uuid", "username" "text", "session_id" "uuid", "revision" integer, "description" "text", "has_log" boolean, "has_snapshot" boolean, "has_diagnostics" boolean, "status" "feedback"."report_status", "assigned_to" "uuid", "assignee" "text", "created_at" timestamp with time zone, "updated_at" timestamp with time zone)
+-- The reports the caller may see, filtered by any of script, kind, target, status and id, newest first and without attachments, with the reporter's and assignee's usernames
+CREATE OR REPLACE FUNCTION "feedback"."list_reports"("p_script" "uuid" DEFAULT NULL::"uuid", "p_kind" "feedback"."report_kind" DEFAULT NULL::"feedback"."report_kind", "p_target" "feedback"."report_target" DEFAULT NULL::"feedback"."report_target", "p_status" "feedback"."report_status" DEFAULT NULL::"feedback"."report_status", "p_id" "uuid" DEFAULT NULL::"uuid") RETURNS TABLE ("id" "uuid", "kind" "feedback"."report_kind", "target" "feedback"."report_target", "script_id" "uuid", "script_title" "text", "script_url" "text", "user_id" "uuid", "username" "text", "session_id" "uuid", "revision" integer, "description" "text", "has_log" boolean, "has_snapshot" boolean, "has_diagnostics" boolean, "status" "feedback"."report_status", "assigned_to" "uuid", "assignee" "text", "created_at" timestamp with time zone, "updated_at" timestamp with time zone)
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     SET "row_security" TO 'off'
@@ -382,6 +382,7 @@ CREATE OR REPLACE FUNCTION "feedback"."list_reports"("p_script" "uuid" DEFAULT N
     AND (p_kind IS NULL OR r.kind = p_kind)
     AND (p_target IS NULL OR r.target = p_target)
     AND (p_status IS NULL OR r.status = p_status)
+    AND (p_id IS NULL OR r.id = p_id)
     AND feedback.can_view_report(r)
   ORDER BY r.created_at DESC
   LIMIT 200;
@@ -402,7 +403,7 @@ CREATE OR REPLACE FUNCTION "feedback"."list_testers"() RETURNS TABLE ("id" "uuid
   LIMIT 200;
 $$;
 
-CREATE OR REPLACE FUNCTION "feedback"."submit_report"("p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_script" "uuid", "p_description" "text") RETURNS "uuid"
+CREATE OR REPLACE FUNCTION "feedback"."submit_report"("p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_script" "uuid" DEFAULT NULL::"uuid") RETURNS "uuid"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     SET "row_security" TO 'off'
@@ -414,7 +415,7 @@ BEGIN
   IF p_target <> 'website' AND p_kind <> 'feature' THEN
     RAISE EXCEPTION 'report bugs in scripts, the SDK and the client from the loader' USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  RETURN feedback.file_report(auth.uid(), p_kind, p_target, p_script, p_description, NULL, NULL, NULL);
+  RETURN feedback.file_report(auth.uid(), p_kind, p_target, p_description, NULL, NULL, NULL, p_script);
 END;
 $$;
 
@@ -454,26 +455,26 @@ REVOKE ALL ON FUNCTION "feedback"."recent_sessions"("p_user" "uuid") FROM PUBLIC
 REVOKE ALL ON FUNCTION "feedback"."score_session"("p_user" "uuid", "p_session" "uuid", "p_score" integer) FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "feedback"."check_report_limit"("p_user" "uuid") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") FROM PUBLIC, "anon", "authenticated";
-REVOKE ALL ON FUNCTION "feedback"."file_report"("p_user" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_script" "uuid", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") FROM PUBLIC, "anon", "authenticated";
+REVOKE ALL ON FUNCTION "feedback"."file_report"("p_user" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb", "p_script" "uuid") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "feedback"."clear_old_attachments"() FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "feedback"."tr_reports_pre_update"() FROM PUBLIC, "anon", "authenticated";
 GRANT EXECUTE ON FUNCTION "feedback"."recent_session"("p_user" "uuid", "p_session" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."recent_sessions"("p_user" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."score_session"("p_user" "uuid", "p_session" "uuid", "p_score" integer) TO "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") TO "service_role";
-GRANT EXECUTE ON FUNCTION "feedback"."file_report"("p_user" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_script" "uuid", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") TO "service_role";
+GRANT EXECUTE ON FUNCTION "feedback"."file_report"("p_user" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb", "p_script" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."clear_old_attachments"() TO "service_role";
 
 -- Called by the policies (TO authenticated)
 REVOKE ALL ON FUNCTION "feedback"."can_view_report"("r" "feedback"."reports") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."can_manage_report"("r" "feedback"."reports") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."score_summary"("p_script" "uuid") FROM PUBLIC, "anon";
-REVOKE ALL ON FUNCTION "feedback"."list_reports"("p_script" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_status" "feedback"."report_status") FROM PUBLIC, "anon";
+REVOKE ALL ON FUNCTION "feedback"."list_reports"("p_script" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_status" "feedback"."report_status", "p_id" "uuid") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."list_testers"() FROM PUBLIC, "anon";
-REVOKE ALL ON FUNCTION "feedback"."submit_report"("p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_script" "uuid", "p_description" "text") FROM PUBLIC, "anon";
+REVOKE ALL ON FUNCTION "feedback"."submit_report"("p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_script" "uuid") FROM PUBLIC, "anon";
 GRANT EXECUTE ON FUNCTION "feedback"."can_view_report"("r" "feedback"."reports") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."can_manage_report"("r" "feedback"."reports") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."score_summary"("p_script" "uuid") TO "authenticated", "service_role";
-GRANT EXECUTE ON FUNCTION "feedback"."list_reports"("p_script" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_status" "feedback"."report_status") TO "authenticated", "service_role";
+GRANT EXECUTE ON FUNCTION "feedback"."list_reports"("p_script" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_status" "feedback"."report_status", "p_id" "uuid") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."list_testers"() TO "authenticated", "service_role";
-GRANT EXECUTE ON FUNCTION "feedback"."submit_report"("p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_script" "uuid", "p_description" "text") TO "authenticated";
+GRANT EXECUTE ON FUNCTION "feedback"."submit_report"("p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_script" "uuid") TO "authenticated";

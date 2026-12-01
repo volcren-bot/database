@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(101);
+SELECT plan(102);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -216,28 +216,29 @@ SELECT pg_temp.service();
 SELECT is((SELECT count(*) FROM feedback.reports), 0::bigint, 'the reporter deleted their report');
 
 -- reports without a run
-SELECT throws_ok($$SELECT feedback.file_report('00000000-0000-0000-0000-000000000004', 'bug', 'client', NULL, '   ', NULL, NULL, NULL)$$, '23514', 'describe the problem or the feature', 'a report without a run needs a description');
-SELECT throws_ok($$SELECT feedback.file_report('00000000-0000-0000-0000-000000000004', 'feature', 'script', NULL, 'x', NULL, NULL, NULL)$$, '22023', 'only script reports name a script', 'a script report names its script');
-SELECT throws_ok($$SELECT feedback.file_report('00000000-0000-0000-0000-000000000004', 'feature', 'sdk', '10000000-0000-0000-0000-000000000001', 'x', NULL, NULL, NULL)$$, '22023', 'only script reports name a script', 'and no other does');
-SELECT throws_ok($$SELECT feedback.file_report('00000000-0000-0000-0000-000000000004', 'feature', 'script', '10000000-0000-0000-0000-00000000dead', 'x', NULL, NULL, NULL)$$, 'P0002', 'script not found', 'the script must be one the user can see');
-INSERT INTO r SELECT 'injection', feedback.file_report('00000000-0000-0000-0000-000000000004', 'bug', 'client', NULL, 'injection fails', '', NULL, '{"loader": "2026.11.04-abcdef0"}');
+SELECT throws_ok($$SELECT feedback.file_report('00000000-0000-0000-0000-000000000004', 'bug', 'client', '   ', NULL, NULL, NULL, NULL)$$, '23514', 'describe the problem or the feature', 'a report without a run needs a description');
+SELECT throws_ok($$SELECT feedback.file_report('00000000-0000-0000-0000-000000000004', 'feature', 'script', 'x', NULL, NULL, NULL, NULL)$$, '22023', 'only script reports name a script', 'a script report names its script');
+SELECT throws_ok($$SELECT feedback.file_report('00000000-0000-0000-0000-000000000004', 'feature', 'sdk', 'x', NULL, NULL, NULL, '10000000-0000-0000-0000-000000000001')$$, '22023', 'only script reports name a script', 'and no other does');
+SELECT throws_ok($$SELECT feedback.file_report('00000000-0000-0000-0000-000000000004', 'feature', 'script', 'x', NULL, NULL, NULL, '10000000-0000-0000-0000-00000000dead')$$, 'P0002', 'script not found', 'the script must be one the user can see');
+INSERT INTO r SELECT 'injection', feedback.file_report('00000000-0000-0000-0000-000000000004', 'bug', 'client', 'injection fails', '', NULL, '{"loader": "2026.11.04-abcdef0"}', NULL);
 SELECT is((SELECT (kind::text, target::text, script_id, session_id, revision, log, diagnostics) FROM feedback.reports WHERE id = (SELECT id FROM r WHERE name = 'injection')),
   (('bug'::text, 'client'::text, NULL::uuid, NULL::uuid, NULL::integer, NULL::text, '{"loader": "2026.11.04-abcdef0"}'::jsonb)), 'a client report needs no run');
 UPDATE profiles.profiles SET banned_at = now() WHERE id = '00000000-0000-0000-0000-000000000005';
-SELECT throws_ok($$SELECT feedback.file_report('00000000-0000-0000-0000-000000000005', 'bug', 'client', NULL, 'x', NULL, NULL, NULL)$$, '42501', 'account banned', 'a banned account cannot file one');
+SELECT throws_ok($$SELECT feedback.file_report('00000000-0000-0000-0000-000000000005', 'bug', 'client', 'x', NULL, NULL, NULL, NULL)$$, '42501', 'account banned', 'a banned account cannot file one');
 UPDATE profiles.profiles SET banned_at = NULL WHERE id = '00000000-0000-0000-0000-000000000005';
 
 SELECT pg_temp.act('00000000-0000-0000-0000-000000000005');
 SET LOCAL ROLE authenticated;
-SELECT throws_ok($$SELECT feedback.submit_report('bug', 'client', NULL, 'x')$$, '22023', 'report bugs in scripts, the SDK and the client from the loader', 'the website takes no client bug reports');
-SELECT throws_ok($$SELECT feedback.submit_report('bug', 'script', '10000000-0000-0000-0000-000000000001', 'x')$$, '22023', 'report bugs in scripts, the SDK and the client from the loader', 'nor script ones');
-SELECT lives_ok($$SELECT feedback.submit_report('bug', 'website', NULL, 'the credits page is blank')$$, 'the website takes website bugs');
-SELECT lives_ok($$SELECT feedback.submit_report('feature', 'script', '10000000-0000-0000-0000-000000000001', 'bank at the nearer chest')$$, 'and feature requests for a script');
+SELECT throws_ok($$SELECT feedback.submit_report('bug', 'client', 'x', NULL)$$, '22023', 'report bugs in scripts, the SDK and the client from the loader', 'the website takes no client bug reports');
+SELECT throws_ok($$SELECT feedback.submit_report('bug', 'script', 'x', '10000000-0000-0000-0000-000000000001')$$, '22023', 'report bugs in scripts, the SDK and the client from the loader', 'nor script ones');
+SELECT lives_ok($$SELECT feedback.submit_report('bug', 'website', 'the credits page is blank', NULL)$$, 'the website takes website bugs');
+SELECT lives_ok($$SELECT feedback.submit_report('feature', 'script', 'bank at the nearer chest', '10000000-0000-0000-0000-000000000001')$$, 'and feature requests for a script');
 SELECT is((SELECT count(*) FROM feedback.list_reports()), 2::bigint, 'the stranger sees the two they filed');
 SELECT is((SELECT count(*) FROM feedback.list_reports(p_kind => 'feature')), 1::bigint, 'list_reports filters by kind');
 SELECT is((SELECT script_title FROM feedback.list_reports(p_target => 'website')), NULL, 'and by target, with no script for a website report');
+SELECT is((SELECT target::text FROM feedback.list_reports(p_id => (SELECT id FROM feedback.reports WHERE kind = 'feature'))), 'script', 'and by id');
 SELECT pg_temp.service();
-SELECT throws_ok($$SELECT feedback.submit_report('feature', 'website', NULL, 'x')$$, '42501', 'not allowed', 'submit_report needs a signed-in user');
+SELECT throws_ok($$SELECT feedback.submit_report('feature', 'website', 'x', NULL)$$, '42501', 'not allowed', 'submit_report needs a signed-in user');
 DELETE FROM feedback.reports WHERE user_id = '00000000-0000-0000-0000-000000000005';
 
 -- testers see every report and move it between targets
