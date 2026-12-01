@@ -265,7 +265,7 @@ COMMENT ON COLUMN "scripts"."versions"."entry" IS 'The file the loader runs. One
 
 COMMENT ON COLUMN "scripts"."versions"."checked_injector" IS 'The client release whose SDK the revision was last type-checked against. Set only by record_check (the api service).';
 
-COMMENT ON COLUMN "scripts"."versions"."injector" IS 'The client release the loader runs the revision with. publish_version pins the one it passed; record_check moves a live revision to a newer one it passes, unless its manifest sets auto_forward to false.';
+COMMENT ON COLUMN "scripts"."versions"."injector" IS 'The client release the loader runs the revision with. publish_version pins the one it passed; record_check moves a live revision to a newer one it passes, unless its manifest sets auto_forward to false and the check wasn''t requested by its author or a moderator.';
 
 COMMENT ON COLUMN "scripts"."versions"."problems" IS 'What the last check found, as [{ file, line, column, message }]; null when it passed. A pending revision with problems can''t be published.';
 
@@ -1088,7 +1088,7 @@ END;
 $$;
 
 -- Records a type check (service_role). A passing check of a live revision against a newer injector moves its pin there, unless the manifest turns auto_forward off
-CREATE OR REPLACE FUNCTION "scripts"."record_check"("p_script" "uuid", "p_revision" integer, "p_injector" "text", "p_problems" "jsonb") RETURNS "void"
+CREATE OR REPLACE FUNCTION "scripts"."record_check"("p_script" "uuid", "p_revision" integer, "p_injector" "text", "p_problems" "jsonb", "p_requested" boolean DEFAULT false) RETURNS "void"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     SET "row_security" TO 'off'
@@ -1116,7 +1116,7 @@ BEGIN
 
   IF v_version.status = 'live'::scripts.version_status
      AND v_problems IS NULL
-     AND COALESCE((v_version.manifest ->> 'auto_forward')::boolean, true)
+     AND (p_requested OR COALESCE((v_version.manifest ->> 'auto_forward')::boolean, true))
      AND NOT EXISTS (
        SELECT 1 FROM scripts.injectors pinned
        WHERE pinned.version = v_version.injector AND pinned.retired_at IS NULL AND pinned.build >= v_checked.build
@@ -1569,8 +1569,8 @@ REVOKE ALL ON TABLE "scripts"."version_keys" FROM "anon", "authenticated";
 GRANT ALL ON TABLE "scripts"."version_keys" TO "service_role";
 REVOKE ALL ON FUNCTION "scripts"."set_version_key"("script_id" "uuid", "revision" integer, "key" "text") FROM PUBLIC, "anon";
 GRANT EXECUTE ON FUNCTION "scripts"."set_version_key"("script_id" "uuid", "revision" integer, "key" "text") TO "authenticated", "service_role";
-REVOKE ALL ON FUNCTION "scripts"."record_check"("p_script" "uuid", "p_revision" integer, "p_injector" "text", "p_problems" "jsonb") FROM PUBLIC, "anon", "authenticated";
-GRANT EXECUTE ON FUNCTION "scripts"."record_check"("p_script" "uuid", "p_revision" integer, "p_injector" "text", "p_problems" "jsonb") TO "service_role";
+REVOKE ALL ON FUNCTION "scripts"."record_check"("p_script" "uuid", "p_revision" integer, "p_injector" "text", "p_problems" "jsonb", "p_requested" boolean) FROM PUBLIC, "anon", "authenticated";
+GRANT EXECUTE ON FUNCTION "scripts"."record_check"("p_script" "uuid", "p_revision" integer, "p_injector" "text", "p_problems" "jsonb", "p_requested" boolean) TO "service_role";
 
 -- Injector releases: anyone can read which exist and which are retired; only the api writes
 REVOKE ALL ON TABLE "scripts"."injectors" FROM "anon", "authenticated";
