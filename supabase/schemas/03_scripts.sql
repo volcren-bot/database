@@ -109,7 +109,9 @@ CREATE TABLE IF NOT EXISTS "scripts"."protected" (
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
     "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
     "queueable" boolean DEFAULT false NOT NULL,
-    "broken" boolean DEFAULT false NOT NULL
+    "broken" boolean DEFAULT false NOT NULL,
+    "changelog" "text",
+    "announced_at" timestamp with time zone
 );
 
 COMMENT ON COLUMN "scripts"."protected"."revision" IS 'The live revision. 0 means none yet, and the script can''t be run.';
@@ -253,6 +255,8 @@ CREATE TABLE IF NOT EXISTS "scripts"."versions" (
     "checked_at" timestamp with time zone,
     "problems" "jsonb",
     "injector" "text",
+    "changelog" "text",
+    CONSTRAINT "versions_changelog_check" CHECK ("changelog" IS NULL OR ("changelog" = "btrim"("changelog") AND "char_length"("changelog") BETWEEN 1 AND 2000)),
     CONSTRAINT "versions_check_complete" CHECK (("checked_injector" IS NULL) = ("checked_at" IS NULL) AND ("problems" IS NULL OR "checked_injector" IS NOT NULL)),
     CONSTRAINT "versions_problems_check" CHECK ("problems" IS NULL OR ("jsonb_typeof"("problems") = 'array' AND "jsonb_array_length"("problems") > 0 AND "pg_column_size"("problems") <= 65536)),
     CONSTRAINT "versions_files_check" CHECK ("scripts"."valid_files"("files")),
@@ -1042,7 +1046,8 @@ BEGIN
   WHERE v.id = script_id AND v.revision = publish_version.revision;
 
   UPDATE scripts.protected p SET revision = publish_version.revision, updated_at = now(),
-    queueable = COALESCE((v_version.manifest ->> 'queueable')::boolean, false), broken = false
+    queueable = COALESCE((v_version.manifest ->> 'queueable')::boolean, false), broken = false,
+    changelog = v_version.changelog
   WHERE p.id = script_id;
 END;
 $$;
@@ -1541,7 +1546,7 @@ GRANT SELECT ON TABLE "scripts"."scripts", "scripts"."metadata", "scripts"."prot
 GRANT INSERT ("title", "description", "content") ON TABLE "scripts"."scripts" TO "authenticated";
 GRANT UPDATE ("title", "description", "content", "published") ON TABLE "scripts"."scripts" TO "authenticated";
 GRANT UPDATE ("type", "categories", "stage", "price") ON TABLE "scripts"."metadata" TO "authenticated";
-GRANT INSERT ("id", "files", "sizes", "entry", "manifest") ON TABLE "scripts"."versions" TO "authenticated";
+GRANT INSERT ("id", "files", "sizes", "entry", "manifest", "changelog") ON TABLE "scripts"."versions" TO "authenticated";
 GRANT DELETE ON TABLE "scripts"."scripts" TO "authenticated";
 GRANT INSERT ("name", "scripts") ON TABLE "scripts"."bundles" TO "authenticated";
 GRANT UPDATE ("name", "scripts") ON TABLE "scripts"."bundles" TO "authenticated";
