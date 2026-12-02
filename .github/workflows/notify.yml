@@ -40,17 +40,15 @@ jobs:
 
           commits='[]'
           for sha in "${shas[@]:0:$shown}"; do
-            people="$(gh api graphql -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" -f oid="$sha" -f query='
+            author="$(gh api graphql -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" -f oid="$sha" -f query='
               query($owner: String!, $name: String!, $oid: GitObjectID!) {
                 repository(owner: $owner, name: $name) {
-                  object(oid: $oid) { ... on Commit { authors(first: 10) { nodes { name user { avatarUrl url } } } } }
+                  object(oid: $oid) { ... on Commit { author { name user { avatarUrl } } } }
                 }
-              }' | jq -c '.data.repository.object.authors.nodes
-                | map({name, icon_url: .user.avatarUrl, url: .user.url} | with_entries(select(.value != null)))
-                | reduce .[] as $person ([]; if any(.[]; .name == $person.name) then . else . + [$person] end)')"
-            commits="$(jq -nc --argjson commits "$commits" --argjson people "$people" \
+              }' | jq -c '.data.repository.object.author | {text: .name, icon_url: .user.avatarUrl} | with_entries(select(.value != null))')"
+            commits="$(jq -nc --argjson commits "$commits" --argjson author "$author" \
               --arg sha "$sha" --arg subject "$(git show -s --format=%s "$sha")" --arg url "$REPO_URL/commit/$sha" \
-              '$commits + [{sha: $sha, subject: $subject, url: $url, people: $people}]')"
+              '$commits + [{sha: $sha, subject: $subject, url: $url, author: $author}]')"
           done
 
           links=""
@@ -76,9 +74,9 @@ jobs:
                   + (($description | rtrimstr("\n")) as $links | if $links == "" then {} else {description: $links} end)]
                 + [$commits[] | {
                     color: $color,
-                    author: (.people[0] | .name = "Author: \(.name)"),
-                    description: "[`\(.sha[0:7])`](\(.url)) \(.subject)"
-                  } + (.people[1:] | if length == 0 then {} else {footer: ({text: "Co-Author\(if length > 1 then "s" else "" end): \(map(.name) | join(", "))"} + (.[0] | {icon_url} | with_entries(select(.value != null))))} end)]
+                    description: "[`\(.sha[0:7])`](\(.url)) \(.subject)\n\n**Author:**",
+                    footer: .author
+                  }]
               )
             }' > payload.json
 

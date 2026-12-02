@@ -96,6 +96,6 @@ pgTAP in `supabase/tests/database/`. Each file: `BEGIN; ... plan(n); ... finish(
 - `persistent_storage/<service>/<container path>` mirrors the files Coolify mounts into each container: edit there, then paste into Coolify.
 - `scheduled_tasks/*.txt` record the Coolify scheduled tasks that run in `db-utils`.
 - `db-utils/.../sync.sh` dumps the live schema to `supabase/live_schema.sql` nightly. When you add a schema, add it to the `dump` list there. The dump aborts if it matches `secret|api_key|password|token|key_id` outside its allowlist, so a new column or comment using those words needs an allowlist entry.
-- `.github/workflows/notify.yml` posts every push to `main`, with its commits, authors and co-authors, to the database's post in the Discord forum. It needs the `DISCORD_WEBHOOK_URL` repository secret: the forum webhook's URL with `?thread_id=<post id>`.
+- `.github/workflows/notify.yml` posts every push to `main`, with its commits and their authors, to the database's post in the Discord forum. It needs the `DISCORD_WEBHOOK_URL` repository secret: the forum webhook's URL with `?thread_id=<post id>`.
 - Secrets never go in SQL: the webhook reads `WEBHOOK_SECRET` / `WEBHOOK_BASE_URL` from the vault.
 - `.env*` files hold real credentials; leave them unread.
