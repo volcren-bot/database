@@ -1,0 +1,74 @@
+name: notify
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  discord:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+
+      - name: Post the push to Discord
+        env:
+          PROJECT: Database
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WEBHOOK" ]; then
+            echo "::error::Set the DISCORD_WEBHOOK_URL secret to the webhook URL of this project's forum post, with ?thread_id=<post id>."
+            exit 1
+          fi
+
+          range="$BEFORE..$AFTER"
+          if [[ "$BEFORE" =~ ^0+$ ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$AFTER^!"
+          fi
+          mapfile -t shas < <(git rev-list "$range")
+          [ ${#shas[@]} -gt 0 ] || shas=("$AFTER")
+          shown=10
+
+          lines=""
+          for sha in "${shas[@]:0:$shown}"; do
+            subject="$(git show -s --format=%s "$sha")"
+            [ ${#subject} -le 120 ] || subject="${subject:0:117}..."
+            people="$(git show -s --format='%an%n%(trailers:key=Co-authored-by,valueonly)' "$sha" \
+              | sed -E 's/[[:space:]]*<[^>]*>//; /^[[:space:]]*$/d' | awk '!seen[$0]++' | paste -sd, - | sed 's/,/, /g')"
+            lines+="[\`${sha:0:7}\`]($REPO_URL/commit/$sha) $subject"$'\n'"by $people"$'\n\n'
+          done
+          extra=$(( ${#shas[@]} - shown ))
+          [ $extra -le 0 ] || lines+="and $extra more"$'\n\n'
+          if [ ${#shas[@]} -gt 1 ] && [[ "$range" == *..* ]]; then
+            lines+="[Compare ${BEFORE:0:7}...${AFTER:0:7}]($REPO_URL/compare/$BEFORE...$AFTER)"
+          fi
+
+          count=${#shas[@]}
+          jq -n \
+            --arg title "$PROJECT updated" \
+            --arg url "$REPO_URL/commit/$AFTER" \
+            --arg description "$lines" \
+            --arg footer "main · ${AFTER:0:7} · $count commit$([ "$count" -eq 1 ] || echo s)" \
+            --arg timestamp "$(git show -s --format=%cI "$AFTER")" \
+            '{
+              allowed_mentions: {parse: []},
+              embeds: [{
+                title: $title,
+                url: $url,
+                description: ($description | rtrimstr("\n") | .[0:4000]),
+                color: 5793266,
+                footer: {text: $footer},
+                timestamp: $timestamp
+              }]
+            }' > payload.json
+
+          curl -sS --fail-with-body --retry 3 -H "Content-Type: application/json" \
+            --data-binary @payload.json "$WEBHOOK" > /dev/null
