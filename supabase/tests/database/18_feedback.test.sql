@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(102);
+SELECT plan(108);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -235,7 +235,13 @@ SELECT lives_ok($$SELECT feedback.submit_report('bug', 'website', 'the credits p
 SELECT lives_ok($$SELECT feedback.submit_report('feature', 'script', 'bank at the nearer chest', '10000000-0000-0000-0000-000000000001')$$, 'and feature requests for a script');
 SELECT is((SELECT count(*) FROM feedback.list_reports()), 2::bigint, 'the stranger sees the two they filed');
 SELECT is((SELECT count(*) FROM feedback.list_reports(p_kind => 'feature')), 1::bigint, 'list_reports filters by kind');
-SELECT is((SELECT script_title FROM feedback.list_reports(p_target => 'website')), NULL, 'and by target, with no script for a website report');
+SELECT is((SELECT script_title FROM feedback.list_reports(p_targets => '{website}')), NULL, 'and by target, with no script for a website report');
+SELECT is((SELECT count(*) FROM feedback.list_reports(p_targets => '{website,script}')), 2::bigint, 'and by several targets');
+SELECT is((SELECT count(*) FROM feedback.list_reports(p_statuses => '{in_progress,resolved}')), 0::bigint, 'and by status, leaving out the open ones');
+SELECT is((SELECT count(*) FROM feedback.list_reports(p_statuses => '{open,in_progress}')), 2::bigint, 'and keeping the statuses asked for');
+SELECT is((SELECT kind::text FROM feedback.list_reports(p_search => 'CREDITS page')), 'bug', 'and searches the description, ignoring case');
+SELECT is((SELECT count(*) FROM feedback.list_reports(p_search => 'stranger')), 2::bigint, 'and the reporter''s name');
+SELECT is((SELECT count(*) FROM feedback.list_reports(p_search => '%')), 0::bigint, 'and matches wildcards literally');
 SELECT is((SELECT target::text FROM feedback.list_reports(p_id => (SELECT id FROM feedback.reports WHERE kind = 'feature'))), 'script', 'and by id');
 SELECT pg_temp.service();
 SELECT throws_ok($$SELECT feedback.submit_report('feature', 'website', 'x', NULL)$$, '42501', 'not allowed', 'submit_report needs a signed-in user');
