@@ -94,11 +94,11 @@ CREATE OR REPLACE FUNCTION feedback.file_report (
   p_user        uuid,
   p_kind        feedback.report_kind,
   p_target      feedback.report_target,
+  p_script      uuid,
   p_description text,
   p_log         text,
   p_snapshot    jsonb,
-  p_diagnostics jsonb,
-  p_script      uuid                   DEFAULT NULL::uuid
+  p_diagnostics jsonb
 )
   RETURNS uuid
   LANGUAGE plpgsql
@@ -140,8 +140,7 @@ CREATE OR REPLACE FUNCTION feedback.list_reports (
   p_script uuid                   DEFAULT NULL::uuid,
   p_kind   feedback.report_kind   DEFAULT NULL::feedback.report_kind,
   p_target feedback.report_target DEFAULT NULL::feedback.report_target,
-  p_status feedback.report_status DEFAULT NULL::feedback.report_status,
-  p_id     uuid                   DEFAULT NULL::uuid
+  p_status feedback.report_status DEFAULT NULL::feedback.report_status
 )
   RETURNS TABLE (
     id              uuid,
@@ -181,7 +180,6 @@ CREATE OR REPLACE FUNCTION feedback.list_reports (
     AND (p_kind IS NULL OR r.kind = p_kind)
     AND (p_target IS NULL OR r.target = p_target)
     AND (p_status IS NULL OR r.status = p_status)
-    AND (p_id IS NULL OR r.id = p_id)
     AND feedback.can_view_report(r)
   ORDER BY r.created_at DESC
   LIMIT 200;
@@ -271,8 +269,8 @@ $function$;
 CREATE OR REPLACE FUNCTION feedback.submit_report (
   p_kind        feedback.report_kind,
   p_target      feedback.report_target,
-  p_description text,
-  p_script      uuid                   DEFAULT NULL::uuid
+  p_script      uuid,
+  p_description text
 )
   RETURNS uuid
   LANGUAGE plpgsql
@@ -287,7 +285,7 @@ BEGIN
   IF p_target <> 'website' AND p_kind <> 'feature' THEN
     RAISE EXCEPTION 'report bugs in scripts, the SDK and the client from the loader' USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  RETURN feedback.file_report(auth.uid(), p_kind, p_target, p_description, NULL, NULL, NULL, p_script);
+  RETURN feedback.file_report(auth.uid(), p_kind, p_target, p_script, p_description, NULL, NULL, NULL);
 END;
 $function$;
 
@@ -352,13 +350,13 @@ REVOKE ALL ON FUNCTION "feedback"."check_report_limit"(uuid) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION "feedback"."check_report_limit"(uuid) TO "postgres";
 
-REVOKE ALL ON FUNCTION "feedback"."file_report"(uuid, feedback.report_kind, feedback.report_target, text, text, jsonb, jsonb, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION "feedback"."file_report"(uuid, feedback.report_kind, feedback.report_target, uuid, text, text, jsonb, jsonb) FROM PUBLIC;
 
-GRANT EXECUTE ON FUNCTION "feedback"."file_report"(uuid, feedback.report_kind, feedback.report_target, text, text, jsonb, jsonb, uuid) TO "postgres", "service_role";
+GRANT EXECUTE ON FUNCTION "feedback"."file_report"(uuid, feedback.report_kind, feedback.report_target, uuid, text, text, jsonb, jsonb) TO "postgres", "service_role";
 
-REVOKE ALL ON FUNCTION "feedback"."list_reports"(uuid, feedback.report_kind, feedback.report_target, feedback.report_status, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION "feedback"."list_reports"(uuid, feedback.report_kind, feedback.report_target, feedback.report_status) FROM PUBLIC;
 
-GRANT EXECUTE ON FUNCTION "feedback"."list_reports"(uuid, feedback.report_kind, feedback.report_target, feedback.report_status, uuid) TO "authenticated", "postgres", "service_role";
+GRANT EXECUTE ON FUNCTION "feedback"."list_reports"(uuid, feedback.report_kind, feedback.report_target, feedback.report_status) TO "authenticated", "postgres", "service_role";
 
 REVOKE ALL ON FUNCTION "feedback"."recent_sessions"(uuid) FROM PUBLIC;
 
@@ -368,9 +366,9 @@ REVOKE ALL ON FUNCTION "feedback"."report_session"(uuid, uuid, feedback.report_k
 
 GRANT EXECUTE ON FUNCTION "feedback"."report_session"(uuid, uuid, feedback.report_kind, feedback.report_target, text, text, jsonb, jsonb) TO "postgres", "service_role";
 
-REVOKE ALL ON FUNCTION "feedback"."submit_report"(feedback.report_kind, feedback.report_target, text, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION "feedback"."submit_report"(feedback.report_kind, feedback.report_target, uuid, text) FROM PUBLIC;
 
-GRANT EXECUTE ON FUNCTION "feedback"."submit_report"(feedback.report_kind, feedback.report_target, text, uuid) TO "authenticated", "postgres";
+GRANT EXECUTE ON FUNCTION "feedback"."submit_report"(feedback.report_kind, feedback.report_target, uuid, text) TO "authenticated", "postgres";
 
 REVOKE ALL ("kind") ON TABLE "feedback"."reports" FROM "authenticated";
 
