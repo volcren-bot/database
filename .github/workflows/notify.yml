@@ -19,6 +19,7 @@ jobs:
         env:
           PROJECT: Database
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
@@ -35,39 +36,50 @@ jobs:
           fi
           mapfile -t shas < <(git rev-list "$range")
           [ ${#shas[@]} -gt 0 ] || shas=("$AFTER")
-          shown=10
+          shown=9
 
-          lines=""
+          commits='[]'
           for sha in "${shas[@]:0:$shown}"; do
-            subject="$(git show -s --format=%s "$sha")"
-            [ ${#subject} -le 120 ] || subject="${subject:0:117}..."
-            people="$(git show -s --format='%an%n%(trailers:key=Co-authored-by,valueonly)' "$sha" \
-              | sed -E 's/[[:space:]]*<[^>]*>//; /^[[:space:]]*$/d' | awk '!seen[$0]++' | paste -sd, - | sed 's/,/, /g')"
-            lines+="[\`${sha:0:7}\`]($REPO_URL/commit/$sha) $subject"$'\n'"by $people"$'\n\n'
+            people="$(gh api graphql -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" -f oid="$sha" -f query='
+              query($owner: String!, $name: String!, $oid: GitObjectID!) {
+                repository(owner: $owner, name: $name) {
+                  object(oid: $oid) { ... on Commit { authors(first: 10) { nodes { name user { avatarUrl url } } } } }
+                }
+              }' | jq -c '.data.repository.object.authors.nodes
+                | map({name, icon_url: .user.avatarUrl, url: .user.url} | with_entries(select(.value != null)))
+                | reduce .[] as $person ([]; if any(.[]; .name == $person.name) then . else . + [$person] end)')"
+            commits="$(jq -nc --argjson commits "$commits" --argjson people "$people" \
+              --arg sha "$sha" --arg subject "$(git show -s --format=%s "$sha")" --arg url "$REPO_URL/commit/$sha" \
+              '$commits + [{sha: $sha, subject: $subject, url: $url, people: $people}]')"
           done
+
+          links=""
           extra=$(( ${#shas[@]} - shown ))
-          [ $extra -le 0 ] || lines+="and $extra more"$'\n\n'
+          [ $extra -le 0 ] || links+="and $extra more"$'\n'
           if [ ${#shas[@]} -gt 1 ] && [[ "$range" == *..* ]]; then
-            lines+="[Compare ${BEFORE:0:7}...${AFTER:0:7}]($REPO_URL/compare/$BEFORE...$AFTER)"
+            links+="[Compare ${BEFORE:0:7}...${AFTER:0:7}]($REPO_URL/compare/$BEFORE...$AFTER)"
           fi
 
           count=${#shas[@]}
           jq -n \
             --arg title "$PROJECT updated" \
             --arg url "$REPO_URL/commit/$AFTER" \
-            --arg description "$lines" \
+            --arg description "$links" \
             --arg footer "main · ${AFTER:0:7} · $count commit$([ "$count" -eq 1 ] || echo s)" \
             --arg timestamp "$(git show -s --format=%cI "$AFTER")" \
+            --argjson commits "$commits" \
+            --argjson color 5793266 \
             '{
               allowed_mentions: {parse: []},
-              embeds: [{
-                title: $title,
-                url: $url,
-                description: ($description | rtrimstr("\n") | .[0:4000]),
-                color: 5793266,
-                footer: {text: $footer},
-                timestamp: $timestamp
-              }]
+              embeds: (
+                [{title: $title, url: $url, color: $color, footer: {text: $footer}, timestamp: $timestamp}
+                  + (($description | rtrimstr("\n")) as $links | if $links == "" then {} else {description: $links} end)]
+                + [$commits[] | {
+                    color: $color,
+                    author: .people[0],
+                    description: "[`\(.sha[0:7])`](\(.url)) \(.subject)"
+                  } + (.people[1:] | if length == 0 then {} else {footer: ({text: (map(.name) | join(", "))} + (.[0] | {icon_url} | with_entries(select(.value != null))))} end)]
+              )
             }' > payload.json
 
           curl -sS --fail-with-body --retry 3 -H "Content-Type: application/json" \
