@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(108);
+SELECT plan(109);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -90,41 +90,42 @@ SELECT throws_ok($$SELECT feedback.score_session('00000000-0000-0000-0000-000000
 -- reporting
 CREATE TEMP TABLE r (name text PRIMARY KEY, id uuid);
 GRANT SELECT ON r TO authenticated;
-INSERT INTO r SELECT 'first', feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'bug', 'script', '  it clicked the wrong tree  ', 'line 1' || E'\n' || 'line 2', '{"position": {"x": 1, "y": 2}}', '{"loader": "2026.11.04-abcdef0"}');
+INSERT INTO r SELECT 'first', feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'bug', 'script', '  it clicked the wrong tree  ', 'line 1' || E'\n' || 'line 2', '{"position": {"x": 1, "y": 2}}', '{"loader": "2026.11.04-abcdef0"}', '{"trees": "Oak"}');
 SELECT is((SELECT description FROM feedback.reports WHERE id = (SELECT id FROM r WHERE name = 'first')), 'it clicked the wrong tree', 'the description is stored trimmed');
 SELECT is((SELECT (kind::text, target::text, script_id, user_id, revision, status::text, assigned_to) FROM feedback.reports WHERE id = (SELECT id FROM r WHERE name = 'first')),
   (('bug'::text, 'script'::text, '10000000-0000-0000-0000-000000000001'::uuid, '00000000-0000-0000-0000-000000000004'::uuid, 1, 'open'::text, NULL::uuid)), 'the report takes its script and revision from the session and starts open');
 SELECT is((SELECT bug_reported FROM feedback.recent_sessions('00000000-0000-0000-0000-000000000004') WHERE session_id = (SELECT id FROM s WHERE name = 'open')), true, 'recent_sessions says the session is reported');
-SELECT is(feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'bug', 'script', 'it clicked the wrong rock', 'line 3', '{"position": {"x": 1, "y": 2}}', '{"loader": "2026.11.04-abcdef0"}'), (SELECT id FROM r WHERE name = 'first'), 'reporting the session again keeps its report');
+SELECT is(feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'bug', 'script', 'it clicked the wrong rock', 'line 3', '{"position": {"x": 1, "y": 2}}', '{"loader": "2026.11.04-abcdef0"}', '{"trees": "Oak"}'), (SELECT id FROM r WHERE name = 'first'), 'reporting the session again keeps its report');
 SELECT is((SELECT array_agg((description, log)::text) FROM feedback.reports WHERE session_id = (SELECT id FROM s WHERE name = 'open')), ARRAY[('it clicked the wrong rock', 'line 3')::text], 'and replaces its description and attachments');
 UPDATE feedback.reports SET log = 'line 1' || E'\n' || 'line 2' WHERE id = (SELECT id FROM r WHERE name = 'first');
-SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'feature', 'script', '  ', NULL, NULL, NULL)$$, '23514', 'describe the feature', 'a feature request needs a description');
-SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'bug', 'website', 'x', NULL, NULL, NULL)$$, '22023', 'a run is reported against its script, the SDK or the client', 'a run cannot be reported against the website');
-INSERT INTO r SELECT 'feature', feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'feature', 'sdk', 'a pathing helper', NULL, NULL, NULL);
+SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'feature', 'script', '  ', NULL, NULL, NULL, NULL)$$, '23514', 'describe the feature', 'a feature request needs a description');
+SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'bug', 'website', 'x', NULL, NULL, NULL, NULL)$$, '22023', 'a run is reported against its script, the SDK or the client', 'a run cannot be reported against the website');
+INSERT INTO r SELECT 'feature', feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'feature', 'sdk', 'a pathing helper', NULL, NULL, NULL, NULL);
 SELECT isnt((SELECT id FROM r WHERE name = 'feature'), (SELECT id FROM r WHERE name = 'first'), 'a feature request on the same run is a report of its own');
 SELECT is((SELECT (kind::text, target::text, script_id, revision) FROM feedback.reports WHERE id = (SELECT id FROM r WHERE name = 'feature')),
   (('feature'::text, 'sdk'::text, '10000000-0000-0000-0000-000000000001'::uuid, 1)), 'about the SDK, still naming the run''s script');
 SELECT is((SELECT (bug_reported, feature_requested) FROM feedback.recent_sessions('00000000-0000-0000-0000-000000000004') WHERE session_id = (SELECT id FROM s WHERE name = 'open')), ((true, true)), 'recent_sessions says both were sent');
-SELECT is(feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'feature', 'script', 'a pathing helper please', NULL, NULL, NULL), (SELECT id FROM r WHERE name = 'feature'), 'resending the feature request keeps its report');
+SELECT is(feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'feature', 'script', 'a pathing helper please', NULL, NULL, NULL, NULL), (SELECT id FROM r WHERE name = 'feature'), 'resending the feature request keeps its report');
 SELECT is((SELECT (target::text, description) FROM feedback.reports WHERE id = (SELECT id FROM r WHERE name = 'feature')), (('sdk'::text, 'a pathing helper please'::text)), 'with the new description and the target it had');
 DELETE FROM feedback.reports WHERE id = (SELECT id FROM r WHERE name = 'feature');
-SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'other'), 'bug', 'script', 'x', NULL, NULL, NULL)$$, 'P0002', 'session not found', 'a report on another account''s session is refused');
-SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'old'), 'bug', 'script', 'x', NULL, NULL, NULL)$$, '22023', 'session too old', 'a report on yesterday''s session is refused');
-SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'bug', 'script', repeat('x', 2001), NULL, NULL, NULL)$$, '23514', NULL, 'a description over 2000 characters is refused');
-SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'bug', 'script', 'x', repeat('x', 262145), NULL, NULL)$$, '23514', NULL, 'a log over 256 KiB is refused');
+SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'other'), 'bug', 'script', 'x', NULL, NULL, NULL, NULL)$$, 'P0002', 'session not found', 'a report on another account''s session is refused');
+SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'old'), 'bug', 'script', 'x', NULL, NULL, NULL, NULL)$$, '22023', 'session too old', 'a report on yesterday''s session is refused');
+SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'bug', 'script', repeat('x', 2001), NULL, NULL, NULL, NULL)$$, '23514', NULL, 'a description over 2000 characters is refused');
+SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'bug', 'script', 'x', repeat('x', 262145), NULL, NULL, NULL)$$, '23514', NULL, 'a log over 256 KiB is refused');
+SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'bug', 'script', 'x', NULL, NULL, NULL, jsonb_build_object('notes', repeat(md5(random()::text), 1000)))$$, '23514', NULL, 'settings over 16 KiB are refused');
 INSERT INTO s SELECT 'extra1', session_id FROM payments.start_session('00000000-0000-0000-0000-000000000004', '10000000-0000-0000-0000-000000000001');
 INSERT INTO s SELECT 'extra2', session_id FROM payments.start_session('00000000-0000-0000-0000-000000000004', '10000000-0000-0000-0000-000000000001');
 INSERT INTO s SELECT 'extra3', session_id FROM payments.start_session('00000000-0000-0000-0000-000000000004', '10000000-0000-0000-0000-000000000001');
 INSERT INTO s SELECT 'extra4', session_id FROM payments.start_session('00000000-0000-0000-0000-000000000004', '10000000-0000-0000-0000-000000000001');
-SELECT lives_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', id, 'bug', 'script', '', NULL, NULL, NULL) FROM s WHERE name IN ('ended', 'extra1', 'extra2', 'extra3')$$, 'up to 5 reports an hour are accepted');
-SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'extra4'), 'bug', 'script', 'x', NULL, NULL, NULL)$$, '54000', 'too many reports', 'the sixth report in an hour is refused');
-SELECT lives_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'extra1'), 'bug', 'script', 'more', NULL, NULL, NULL)$$, 'replacing a report is not a new one');
+SELECT lives_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', id, 'bug', 'script', '', NULL, NULL, NULL, NULL) FROM s WHERE name IN ('ended', 'extra1', 'extra2', 'extra3')$$, 'up to 5 reports an hour are accepted');
+SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'extra4'), 'bug', 'script', 'x', NULL, NULL, NULL, NULL)$$, '54000', 'too many reports', 'the sixth report in an hour is refused');
+SELECT lives_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'extra1'), 'bug', 'script', 'more', NULL, NULL, NULL, NULL)$$, 'replacing a report is not a new one');
 UPDATE feedback.reports SET created_at = now() - interval '2 hours' WHERE id <> (SELECT id FROM r WHERE name = 'first');
-SELECT lives_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'extra4'), 'bug', 'script', 'x', NULL, NULL, NULL)$$, 'older reports do not count against the limit');
+SELECT lives_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'extra4'), 'bug', 'script', 'x', NULL, NULL, NULL, NULL)$$, 'older reports do not count against the limit');
 DELETE FROM feedback.reports WHERE id <> (SELECT id FROM r WHERE name = 'first');
 SELECT payments.end_session(id, 'stopped') FROM s WHERE name LIKE 'extra%';
 UPDATE profiles.profiles SET banned_at = now() WHERE id = '00000000-0000-0000-0000-000000000005';
-SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000005', (SELECT id FROM s WHERE name = 'other'), 'bug', 'script', 'x', NULL, NULL, NULL)$$, '42501', 'account banned', 'a banned account cannot report');
+SELECT throws_ok($$SELECT feedback.report_session('00000000-0000-0000-0000-000000000005', (SELECT id FROM s WHERE name = 'other'), 'bug', 'script', 'x', NULL, NULL, NULL, NULL)$$, '42501', 'account banned', 'a banned account cannot report');
 SELECT throws_ok($$SELECT feedback.score_session('00000000-0000-0000-0000-000000000005', (SELECT id FROM s WHERE name = 'other'), 5)$$, '42501', 'account banned', 'or score');
 UPDATE profiles.profiles SET banned_at = NULL WHERE id = '00000000-0000-0000-0000-000000000005';
 
@@ -166,8 +167,8 @@ SELECT results_eq($$SELECT count, average, histogram FROM feedback.score_summary
 SELECT results_eq($$SELECT count, average, histogram FROM feedback.score_summary('10000000-0000-0000-0000-000000000002')$$,
   $$VALUES (0, NULL::numeric, ARRAY[0, 0, 0, 0, 0, 0, 0, 0, 0, 0])$$, 'an unscored script has a zero summary');
 SELECT is((SELECT count(*) FROM feedback.scores), 0::bigint, 'but no individual scores');
-SELECT results_eq($$SELECT username, script_url, has_log, has_snapshot, has_diagnostics, assignee FROM feedback.list_reports()$$,
-  $$VALUES ('runner', (SELECT url FROM scripts.scripts WHERE id = '10000000-0000-0000-0000-000000000001'), true, true, true, NULL::text)$$, 'list_reports names the reporter and says which attachments exist');
+SELECT results_eq($$SELECT username, script_url, has_log, has_snapshot, has_diagnostics, has_settings, assignee FROM feedback.list_reports()$$,
+  $$VALUES ('runner', (SELECT url FROM scripts.scripts WHERE id = '10000000-0000-0000-0000-000000000001'), true, true, true, true, NULL::text)$$, 'list_reports names the reporter and says which attachments exist');
 SELECT is((SELECT count(*) FROM feedback.list_reports('10000000-0000-0000-0000-000000000002')), 0::bigint, 'and filters by script');
 SELECT is((SELECT snapshot FROM feedback.reports), '{"position": {"x": 1, "y": 2}}'::jsonb, 'the author reads the attachments from the table');
 SELECT results_eq($$SELECT username FROM feedback.list_testers()$$, $$VALUES ('author'), ('mod'), ('tester')$$, 'the author can pick among tester+ accounts');
@@ -204,7 +205,7 @@ SELECT lives_ok($$UPDATE feedback.reports SET assigned_to = '00000000-0000-0000-
 SELECT pg_temp.service();
 
 -- an empty log is stored as none
-INSERT INTO r SELECT 'nolog', feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'ended'), 'bug', 'script', 'x', '', NULL, NULL);
+INSERT INTO r SELECT 'nolog', feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'ended'), 'bug', 'script', 'x', '', NULL, NULL, NULL);
 SELECT is((SELECT log FROM feedback.reports WHERE id = (SELECT id FROM r WHERE name = 'nolog')), NULL, 'an empty log is stored as NULL');
 DELETE FROM feedback.reports WHERE id = (SELECT id FROM r WHERE name = 'nolog');
 
@@ -248,7 +249,7 @@ SELECT throws_ok($$SELECT feedback.submit_report('feature', 'website', 'x', NULL
 DELETE FROM feedback.reports WHERE user_id = '00000000-0000-0000-0000-000000000005';
 
 -- testers see every report and move it between targets
-INSERT INTO r SELECT 'moved', feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'ended'), 'bug', 'script', 'stuck at the bank', NULL, NULL, NULL);
+INSERT INTO r SELECT 'moved', feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'ended'), 'bug', 'script', 'stuck at the bank', NULL, NULL, NULL, NULL);
 SELECT pg_temp.act('00000000-0000-0000-0000-000000000004');
 SET LOCAL ROLE authenticated;
 UPDATE feedback.reports SET target = 'client' WHERE id = (SELECT id FROM r WHERE name = 'moved');
@@ -267,10 +268,10 @@ SELECT lives_ok($$UPDATE feedback.reports SET status = 'in_progress', assigned_t
 SELECT pg_temp.service();
 
 -- attachments expire
-INSERT INTO r SELECT 'aged', feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'bug', 'script', 'kept', 'log', '{}', '{}');
+INSERT INTO r SELECT 'aged', feedback.report_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'open'), 'bug', 'script', 'kept', 'log', '{}', '{}', '{}');
 UPDATE feedback.reports SET created_at = now() - interval '91 days' WHERE id = (SELECT id FROM r WHERE name = 'aged');
 SELECT is(feedback.clear_old_attachments(), 1, 'clear_old_attachments clears the old report');
-SELECT is((SELECT (description, log, snapshot, diagnostics) FROM feedback.reports WHERE id = (SELECT id FROM r WHERE name = 'aged')), (('kept'::text, NULL::text, NULL::jsonb, NULL::jsonb)), 'keeping the description');
+SELECT is((SELECT (description, log, snapshot, diagnostics, settings) FROM feedback.reports WHERE id = (SELECT id FROM r WHERE name = 'aged')), (('kept'::text, NULL::text, NULL::jsonb, NULL::jsonb, NULL::jsonb)), 'keeping the description');
 SELECT is(feedback.clear_old_attachments(), 0, 'and has nothing to do the second time');
 
 SELECT * FROM finish();

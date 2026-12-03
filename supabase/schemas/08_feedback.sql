@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS "feedback"."reports" (
     "log" "text",
     "snapshot" "jsonb",
     "diagnostics" "jsonb",
+    "settings" "jsonb",
     "status" "feedback"."report_status" DEFAULT 'open'::"feedback"."report_status" NOT NULL,
     "assigned_to" "uuid",
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
@@ -61,6 +62,7 @@ CREATE TABLE IF NOT EXISTS "feedback"."reports" (
     CONSTRAINT "reports_log_check" CHECK ((("log" IS NULL) OR ("octet_length"("log") <= 262144))),
     CONSTRAINT "reports_snapshot_check" CHECK ((("snapshot" IS NULL) OR ("pg_column_size"("snapshot") <= 65536))),
     CONSTRAINT "reports_diagnostics_check" CHECK ((("diagnostics" IS NULL) OR ("pg_column_size"("diagnostics") <= 16384))),
+    CONSTRAINT "reports_settings_check" CHECK ((("settings" IS NULL) OR ("pg_column_size"("settings") <= 16384))),
     CONSTRAINT "reports_script_target_check" CHECK ((("target" <> 'script'::"feedback"."report_target") OR ("script_id" IS NOT NULL))),
     CONSTRAINT "reports_session_check" CHECK (((("session_id" IS NULL) = ("revision" IS NULL)) AND (("session_id" IS NULL) OR ("script_id" IS NOT NULL))))
 );
@@ -105,7 +107,7 @@ CREATE INDEX "reports_user_id_idx" ON "feedback"."reports" USING "btree" ("user_
 
 CREATE INDEX "reports_assigned_to_idx" ON "feedback"."reports" USING "btree" ("assigned_to") WHERE ("assigned_to" IS NOT NULL);
 
-CREATE INDEX "reports_attachments_idx" ON "feedback"."reports" USING "btree" ("created_at") WHERE (("log" IS NOT NULL) OR ("snapshot" IS NOT NULL) OR ("diagnostics" IS NOT NULL));
+CREATE INDEX "reports_attachments_idx" ON "feedback"."reports" USING "btree" ("created_at") WHERE (("log" IS NOT NULL) OR ("snapshot" IS NOT NULL) OR ("diagnostics" IS NOT NULL) OR ("settings" IS NOT NULL));
 
 -- Functions for the API (service_role)
 
@@ -186,8 +188,8 @@ BEGIN
 END;
 $$;
 
--- Files the session's bug report or feature request about its script, the SDK or the client, or replaces the one of that kind sent before, keeping its status, assignee and target. A feature request needs a description. An empty log is stored as none.
-CREATE OR REPLACE FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") RETURNS "uuid"
+-- Files the session's bug report or feature request about its script, the SDK or the client, or replaces the one of that kind sent before, keeping its status, assignee and target. A feature request needs a description. An empty log is stored as none. p_settings are the script settings the run used.
+CREATE OR REPLACE FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb", "p_settings" "jsonb") RETURNS "uuid"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     SET "row_security" TO 'off'
@@ -213,10 +215,10 @@ BEGIN
     PERFORM feedback.check_report_limit(p_user);
   END IF;
 
-  INSERT INTO feedback.reports AS f (kind, target, script_id, user_id, session_id, revision, description, log, snapshot, diagnostics)
-  VALUES (p_kind, p_target, v_session.script_id, p_user, v_session.id, v_session.revision, v_description, NULLIF(p_log, ''), p_snapshot, p_diagnostics)
+  INSERT INTO feedback.reports AS f (kind, target, script_id, user_id, session_id, revision, description, log, snapshot, diagnostics, settings)
+  VALUES (p_kind, p_target, v_session.script_id, p_user, v_session.id, v_session.revision, v_description, NULLIF(p_log, ''), p_snapshot, p_diagnostics, p_settings)
   ON CONFLICT (session_id, kind) DO UPDATE
-    SET description = EXCLUDED.description, log = EXCLUDED.log, snapshot = EXCLUDED.snapshot, diagnostics = EXCLUDED.diagnostics
+    SET description = EXCLUDED.description, log = EXCLUDED.log, snapshot = EXCLUDED.snapshot, diagnostics = EXCLUDED.diagnostics, settings = EXCLUDED.settings
   RETURNING f.id INTO v_id;
 
   RETURN v_id;
@@ -258,7 +260,7 @@ BEGIN
 END;
 $$;
 
--- Drops the log, snapshot and diagnostics of reports older than 90 days; the rows stay (pg_cron, 00_extensions.sql)
+-- Drops the log, snapshot, diagnostics and settings of reports older than 90 days; the rows stay (pg_cron, 00_extensions.sql)
 CREATE OR REPLACE FUNCTION "feedback"."clear_old_attachments"() RETURNS integer
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -267,9 +269,9 @@ CREATE OR REPLACE FUNCTION "feedback"."clear_old_attachments"() RETURNS integer
 DECLARE
   v_count integer;
 BEGIN
-  UPDATE feedback.reports r SET log = NULL, snapshot = NULL, diagnostics = NULL
+  UPDATE feedback.reports r SET log = NULL, snapshot = NULL, diagnostics = NULL, settings = NULL
   WHERE r.created_at < now() - interval '90 days'
-    AND (r.log IS NOT NULL OR r.snapshot IS NOT NULL OR r.diagnostics IS NOT NULL);
+    AND (r.log IS NOT NULL OR r.snapshot IS NOT NULL OR r.diagnostics IS NOT NULL OR r.settings IS NOT NULL);
   GET DIAGNOSTICS v_count = ROW_COUNT;
   RETURN v_count;
 END;
@@ -317,7 +319,7 @@ BEGIN
     OR NEW.session_id IS DISTINCT FROM OLD.session_id OR NEW.revision IS DISTINCT FROM OLD.revision
     OR NEW.description <> OLD.description OR NEW.log IS DISTINCT FROM OLD.log
     OR NEW.snapshot IS DISTINCT FROM OLD.snapshot OR NEW.diagnostics IS DISTINCT FROM OLD.diagnostics
-    OR NEW.created_at <> OLD.created_at THEN
+    OR NEW.settings IS DISTINCT FROM OLD.settings OR NEW.created_at <> OLD.created_at THEN
     RAISE EXCEPTION 'only status, assigned_to, kind and target can change' USING ERRCODE = 'insufficient_privilege';
   END IF;
 
@@ -366,13 +368,13 @@ END;
 $$;
 
 -- The reports the caller may see, filtered by any of script, kind, target, status and id, newest first and without attachments, with the reporter's and assignee's usernames
-CREATE OR REPLACE FUNCTION "feedback"."list_reports"("p_script" "uuid" DEFAULT NULL::"uuid", "p_kind" "feedback"."report_kind" DEFAULT NULL::"feedback"."report_kind", "p_targets" "feedback"."report_target"[] DEFAULT NULL::"feedback"."report_target"[], "p_statuses" "feedback"."report_status"[] DEFAULT NULL::"feedback"."report_status"[], "p_search" "text" DEFAULT NULL::"text", "p_id" "uuid" DEFAULT NULL::"uuid") RETURNS TABLE ("id" "uuid", "kind" "feedback"."report_kind", "target" "feedback"."report_target", "script_id" "uuid", "script_title" "text", "script_url" "text", "user_id" "uuid", "username" "text", "session_id" "uuid", "revision" integer, "description" "text", "has_log" boolean, "has_snapshot" boolean, "has_diagnostics" boolean, "status" "feedback"."report_status", "assigned_to" "uuid", "assignee" "text", "created_at" timestamp with time zone, "updated_at" timestamp with time zone)
+CREATE OR REPLACE FUNCTION "feedback"."list_reports"("p_script" "uuid" DEFAULT NULL::"uuid", "p_kind" "feedback"."report_kind" DEFAULT NULL::"feedback"."report_kind", "p_targets" "feedback"."report_target"[] DEFAULT NULL::"feedback"."report_target"[], "p_statuses" "feedback"."report_status"[] DEFAULT NULL::"feedback"."report_status"[], "p_search" "text" DEFAULT NULL::"text", "p_id" "uuid" DEFAULT NULL::"uuid") RETURNS TABLE ("id" "uuid", "kind" "feedback"."report_kind", "target" "feedback"."report_target", "script_id" "uuid", "script_title" "text", "script_url" "text", "user_id" "uuid", "username" "text", "session_id" "uuid", "revision" integer, "description" "text", "has_log" boolean, "has_snapshot" boolean, "has_diagnostics" boolean, "has_settings" boolean, "status" "feedback"."report_status", "assigned_to" "uuid", "assignee" "text", "created_at" timestamp with time zone, "updated_at" timestamp with time zone)
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     SET "row_security" TO 'off'
     AS $$
   SELECT r.id, r.kind, r.target, r.script_id, s.title, s.url, r.user_id, u.username, r.session_id, r.revision, r.description,
-    r.log IS NOT NULL, r.snapshot IS NOT NULL, r.diagnostics IS NOT NULL,
+    r.log IS NOT NULL, r.snapshot IS NOT NULL, r.diagnostics IS NOT NULL, r.settings IS NOT NULL,
     r.status, r.assigned_to, a.username, r.created_at, r.updated_at
   FROM feedback.reports r
   LEFT JOIN scripts.scripts s ON s.id = r.script_id
@@ -456,14 +458,14 @@ REVOKE ALL ON FUNCTION "feedback"."recent_session"("p_user" "uuid", "p_session" 
 REVOKE ALL ON FUNCTION "feedback"."recent_sessions"("p_user" "uuid") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "feedback"."score_session"("p_user" "uuid", "p_session" "uuid", "p_score" integer) FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "feedback"."check_report_limit"("p_user" "uuid") FROM PUBLIC, "anon", "authenticated";
-REVOKE ALL ON FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") FROM PUBLIC, "anon", "authenticated";
+REVOKE ALL ON FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb", "p_settings" "jsonb") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "feedback"."file_report"("p_user" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb", "p_script" "uuid") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "feedback"."clear_old_attachments"() FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "feedback"."tr_reports_pre_update"() FROM PUBLIC, "anon", "authenticated";
 GRANT EXECUTE ON FUNCTION "feedback"."recent_session"("p_user" "uuid", "p_session" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."recent_sessions"("p_user" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."score_session"("p_user" "uuid", "p_session" "uuid", "p_score" integer) TO "service_role";
-GRANT EXECUTE ON FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb") TO "service_role";
+GRANT EXECUTE ON FUNCTION "feedback"."report_session"("p_user" "uuid", "p_session" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb", "p_settings" "jsonb") TO "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."file_report"("p_user" "uuid", "p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_log" "text", "p_snapshot" "jsonb", "p_diagnostics" "jsonb", "p_script" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."clear_old_attachments"() TO "service_role";
 
