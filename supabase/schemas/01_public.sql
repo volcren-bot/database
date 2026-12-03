@@ -11,7 +11,7 @@ CREATE OR REPLACE FUNCTION "public"."generate_hmac"("secret_key" "text", "messag
     LANGUAGE "sql" IMMUTABLE
     SET "search_path" TO ''
     AS $$
-  SELECT encode(extensions.hmac(message::bytea, secret_key::bytea, 'sha256'), 'base64');
+  SELECT encode(extensions.hmac(convert_to(message, 'UTF8'), convert_to(secret_key, 'UTF8'), 'sha256'), 'base64');
 $$;
 
 
