@@ -51,34 +51,36 @@ jobs:
               '$commits + [{sha: $sha, subject: $subject, url: $url, author: $author}]')"
           done
 
-          links=""
+          more=""
           extra=$(( ${#shas[@]} - shown ))
-          [ $extra -le 0 ] || links+="and $extra more"$'\n'
+          [ $extra -le 0 ] || more="and $extra more"
+          links=""
           if [ ${#shas[@]} -gt 1 ] && [[ "$range" == *..* ]]; then
             links+="[Compare ${BEFORE:0:7}...${AFTER:0:7}]($REPO_URL/compare/$BEFORE...$AFTER)"
           fi
 
-          count=${#shas[@]}
           jq -n \
             --arg title "$PROJECT updated" \
             --arg url "$REPO_URL/commit/$AFTER" \
-            --arg description "$links" \
-            --arg footer "main · ${AFTER:0:7} · $count commit$([ "$count" -eq 1 ] || echo s)" \
+            --arg more "$more" \
+            --arg links "$links" \
             --arg timestamp "$(git show -s --format=%cI "$AFTER")" \
             --argjson commits "$commits" \
             --argjson color 5793266 \
-            '{
-              allowed_mentions: {parse: []},
-              embeds: (
-                [{title: $title, url: $url, color: $color, footer: {text: $footer}, timestamp: $timestamp}
-                  + (($description | rtrimstr("\n")) as $links | if $links == "" then {} else {description: $links} end)]
-                + [$commits[] | {
-                    color: $color,
-                    description: "[`\(.sha[0:7])`](\(.url)) \(.subject)\n\n**Author:**",
-                    footer: .author
-                  }]
-              )
-            }' > payload.json
+            '($commits | map(.author) | unique_by(.text)) as $authors
+             | ([$commits[] | "[`\(.sha[0:7])`](\(.url)) \(.subject)"] + (if $more == "" then [] else [$more] end) | join("\n")) as $list
+             | {
+                 allowed_mentions: {parse: []},
+                 embeds: [{
+                     title: $title,
+                     url: $url,
+                     color: $color,
+                     timestamp: $timestamp,
+                     description: ([$list, $links] | map(select(. != "")) | join("\n\n"))
+                         + "\n\n**Author\(if ($authors | length) > 1 then "s" else "" end):**",
+                     footer: (if ($authors | length) == 1 then $authors[0] else {text: ($authors | map(.text) | join(", "))} end)
+                 }]
+             }' > payload.json
 
           curl -sS --fail-with-body --retry 3 -H "Content-Type: application/json" \
             --data-binary @payload.json "$WEBHOOK" > /dev/null
