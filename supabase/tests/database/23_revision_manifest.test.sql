@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(29);
+SELECT plan(32);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -61,7 +61,10 @@ SELECT ok(NOT pg_temp.valid('{"goals": [{"id": "kills", "label": "A"}, {"id": "k
 SELECT ok(NOT pg_temp.valid((SELECT jsonb_build_object('goals', jsonb_agg(jsonb_build_object('id', 'g' || i, 'label', 'G'))) FROM generate_series(1, 17) i)::text), 'at most 16 goals');
 SELECT ok(NOT pg_temp.valid('{"settings": {"title": "x"}}'), 'settings need a fields array');
 SELECT ok(NOT pg_temp.valid('{"settings": {"fields": ["food"]}}'), 'each field is an object');
-SELECT ok(NOT pg_temp.valid(jsonb_build_object('settings', jsonb_build_object('fields', jsonb_build_array(jsonb_build_object('text', repeat('x', 70000)))))::text), 'a manifest is at most 64 KiB');
+SELECT ok(pg_temp.valid(jsonb_build_object('settings', jsonb_build_object('fields', jsonb_build_array(jsonb_build_object('text', repeat('x', 500000)))))::text), 'a manifest can be 500 KB');
+SELECT ok(NOT pg_temp.valid(jsonb_build_object('settings', jsonb_build_object('fields', jsonb_build_array(jsonb_build_object('text', repeat('x', 530000)))))::text), 'a manifest is at most 512 KiB');
+SELECT ok(pg_temp.valid((SELECT jsonb_build_object('settings', jsonb_build_object('fields', jsonb_agg(jsonb_build_object('id', 'f' || i)))) FROM generate_series(1, 1000) i)::text), 'settings can have 1000 fields');
+SELECT ok(NOT pg_temp.valid((SELECT jsonb_build_object('settings', jsonb_build_object('fields', jsonb_agg(jsonb_build_object('id', 'f' || i)))) FROM generate_series(1, 1001) i)::text), 'at most 1000 fields');
 
 SET LOCAL ROLE authenticated;
 SELECT throws_ok($$INSERT INTO scripts.versions (id, files, manifest) VALUES ('10000000-0000-0000-0000-000000000001', ARRAY['main.luau'], '{"queuable": true}')$$,

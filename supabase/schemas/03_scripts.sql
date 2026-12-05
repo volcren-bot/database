@@ -167,7 +167,7 @@ BEGIN
     RETURN true;
   END IF;
 
-  IF jsonb_typeof(manifest) <> 'object' OR octet_length(manifest::text) > 65536 THEN
+  IF jsonb_typeof(manifest) <> 'object' OR octet_length(manifest::text) > 524288 THEN
     RETURN false;
   END IF;
 
@@ -225,7 +225,7 @@ BEGIN
       RETURN false;
     END IF;
 
-    IF jsonb_array_length(v_settings -> 'fields') > 200 THEN
+    IF jsonb_array_length(v_settings -> 'fields') > 1000 THEN
       RETURN false;
     END IF;
 
