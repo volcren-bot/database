@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(38);
+SELECT plan(39);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_discord text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -99,6 +99,8 @@ SELECT is(pg_temp.drop('30000000-0000-0000-0000-000000000001', 4151, 1, 2000000)
   'a listed item worth the minimum is claimed');
 SELECT throws_ok($$SELECT pg_temp.drop('30000000-0000-0000-0000-000000000001', 4151, 1, 999999)$$, '23514', NULL,
   'a drop worth less than the minimum is refused');
+SELECT is(pg_temp.drop('30000000-0000-0000-0000-000000000001', 4151, 1, NULL), '(222,111,author,Miner,miner)',
+  'a listed untradeable item, which has no value, is claimed');
 SELECT throws_ok($$SELECT pg_temp.drop('30000000-0000-0000-0000-000000000001', 995, 1, 5000000)$$, '23514', NULL,
   'an item the script doesn''t list is refused');
 SELECT throws_ok($$SELECT pg_temp.drop('30000000-0000-0000-0000-000000000001', 4151, 0, 5000000)$$, '22023', NULL,
@@ -113,9 +115,9 @@ SELECT throws_ok($$SELECT pg_temp.level('30000000-0000-0000-0000-000000000004', 
 SELECT throws_ok($$SELECT pg_temp.level('30000000-0000-0000-0000-000000000003', 'Mining', 90)$$, '23514', NULL,
   'a script without announcements in its manifest can''t announce');
 
-SELECT is((SELECT count(*)::int FROM stats.achievements WHERE user_id = '00000000-0000-0000-0000-000000000002'), 3, 'only what was claimed is logged');
+SELECT is((SELECT count(*)::int FROM stats.achievements WHERE user_id = '00000000-0000-0000-0000-000000000002'), 4, 'only what was claimed is logged');
 
-UPDATE stats.config SET achievements_per_hour = 3;
+UPDATE stats.config SET achievements_per_hour = 4;
 SELECT throws_ok($$SELECT pg_temp.level('30000000-0000-0000-0000-000000000001', 'Mining', 95)$$, '54000', NULL,
   'a user can''t announce more than the hourly limit');
 RESET ROLE;
