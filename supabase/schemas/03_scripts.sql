@@ -160,6 +160,7 @@ CREATE OR REPLACE FUNCTION "scripts"."valid_manifest"("manifest" "jsonb") RETURN
 DECLARE
   v_goals jsonb := COALESCE(manifest -> 'goals', '[]'::jsonb);
   v_settings jsonb := manifest -> 'settings';
+  v_announcements jsonb := manifest -> 'announcements';
   v_goal jsonb;
   v_field jsonb;
 BEGIN
@@ -171,8 +172,56 @@ BEGIN
     RETURN false;
   END IF;
 
-  IF EXISTS (SELECT 1 FROM jsonb_object_keys(manifest) k WHERE k NOT IN ('queueable', 'goals', 'settings', 'finish_grace_minutes', 'auto_forward')) THEN
+  IF EXISTS (SELECT 1 FROM jsonb_object_keys(manifest) k WHERE k NOT IN ('queueable', 'goals', 'settings', 'finish_grace_minutes', 'auto_forward', 'announcements')) THEN
     RETURN false;
+  END IF;
+
+  IF v_announcements IS NOT NULL THEN
+    IF jsonb_typeof(v_announcements) <> 'object'
+       OR EXISTS (SELECT 1 FROM jsonb_object_keys(v_announcements) k WHERE k NOT IN ('skills', 'drops')) THEN
+      RETURN false;
+    END IF;
+
+    IF v_announcements ? 'skills' THEN
+      IF jsonb_typeof(v_announcements -> 'skills') <> 'array' OR jsonb_array_length(v_announcements -> 'skills') > 24 THEN
+        RETURN false;
+      END IF;
+
+      IF EXISTS (
+        SELECT 1 FROM jsonb_array_elements(v_announcements -> 'skills') s
+        WHERE CASE WHEN jsonb_typeof(s) = 'string'
+          THEN NOT (s #>> '{}') = ANY (ARRAY[
+            'Attack', 'Defence', 'Strength', 'Hitpoints', 'Ranged', 'Prayer', 'Magic', 'Cooking',
+            'Woodcutting', 'Fletching', 'Fishing', 'Firemaking', 'Crafting', 'Smithing', 'Mining', 'Herblore',
+            'Agility', 'Thieving', 'Slayer', 'Farming', 'Runecraft', 'Hunter', 'Construction', 'Sailing'])
+          ELSE true END
+      ) THEN
+        RETURN false;
+      END IF;
+
+      IF (SELECT count(DISTINCT s) FROM jsonb_array_elements(v_announcements -> 'skills') s) <> jsonb_array_length(v_announcements -> 'skills') THEN
+        RETURN false;
+      END IF;
+    END IF;
+
+    IF v_announcements ? 'drops' THEN
+      IF jsonb_typeof(v_announcements -> 'drops') <> 'array' OR jsonb_array_length(v_announcements -> 'drops') > 500 THEN
+        RETURN false;
+      END IF;
+
+      IF EXISTS (
+        SELECT 1 FROM jsonb_array_elements(v_announcements -> 'drops') d
+        WHERE CASE WHEN jsonb_typeof(d) = 'number'
+          THEN (d::text)::numeric % 1 <> 0 OR (d::text)::numeric NOT BETWEEN 1 AND 2147483647
+          ELSE true END
+      ) THEN
+        RETURN false;
+      END IF;
+
+      IF (SELECT count(DISTINCT (d::text)::numeric) FROM jsonb_array_elements(v_announcements -> 'drops') d) <> jsonb_array_length(v_announcements -> 'drops') THEN
+        RETURN false;
+      END IF;
+    END IF;
   END IF;
 
   IF manifest ? 'queueable' AND jsonb_typeof(manifest -> 'queueable') <> 'boolean' THEN
