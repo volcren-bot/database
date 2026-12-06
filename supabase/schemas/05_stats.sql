@@ -276,7 +276,7 @@ BEGIN
   SELECT * INTO v_config FROM stats.config;
 
   IF p_skill IS NOT NULL THEN
-    IF NOT COALESCE(v_announcements -> 'skills', '[]'::jsonb) @> jsonb_build_array(p_skill) THEN
+    IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(v_announcements -> 'skills', '[]'::jsonb)) s WHERE lower(s) = lower(p_skill)) THEN
       RAISE EXCEPTION 'The script doesn''t train %', p_skill USING errcode = '23514';
     END IF;
     SELECT l.min_level INTO v_min_level FROM stats.achievement_levels l WHERE l.skill = p_skill;

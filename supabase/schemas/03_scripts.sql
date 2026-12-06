@@ -190,16 +190,16 @@ BEGIN
       IF EXISTS (
         SELECT 1 FROM jsonb_array_elements(v_announcements -> 'skills') s
         WHERE CASE WHEN jsonb_typeof(s) = 'string'
-          THEN NOT (s #>> '{}') = ANY (ARRAY[
-            'Attack', 'Defence', 'Strength', 'Hitpoints', 'Ranged', 'Prayer', 'Magic', 'Cooking',
-            'Woodcutting', 'Fletching', 'Fishing', 'Firemaking', 'Crafting', 'Smithing', 'Mining', 'Herblore',
-            'Agility', 'Thieving', 'Slayer', 'Farming', 'Runecraft', 'Hunter', 'Construction', 'Sailing'])
+          THEN NOT lower(s #>> '{}') = ANY (ARRAY[
+            'attack', 'defence', 'strength', 'hitpoints', 'ranged', 'prayer', 'magic', 'cooking',
+            'woodcutting', 'fletching', 'fishing', 'firemaking', 'crafting', 'smithing', 'mining', 'herblore',
+            'agility', 'thieving', 'slayer', 'farming', 'runecraft', 'hunter', 'construction', 'sailing'])
           ELSE true END
       ) THEN
         RETURN false;
       END IF;
 
-      IF (SELECT count(DISTINCT s) FROM jsonb_array_elements(v_announcements -> 'skills') s) <> jsonb_array_length(v_announcements -> 'skills') THEN
+      IF (SELECT count(DISTINCT lower(s #>> '{}')) FROM jsonb_array_elements(v_announcements -> 'skills') s) <> jsonb_array_length(v_announcements -> 'skills') THEN
         RETURN false;
       END IF;
     END IF;

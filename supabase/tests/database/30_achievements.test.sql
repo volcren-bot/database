@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(36);
+SELECT plan(38);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_discord text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -39,7 +39,9 @@ SELECT ok(pg_temp.valid('{"announcements": {"skills": ["Mining", "Sailing"], "dr
 SELECT ok(pg_temp.valid('{"announcements": {}}'), 'announcements may list nothing');
 SELECT ok(NOT pg_temp.valid('{"announcements": []}'), 'announcements is an object');
 SELECT ok(NOT pg_temp.valid('{"announcements": {"levels": ["Mining"]}}'), 'announcements has only skills and drops');
-SELECT ok(NOT pg_temp.valid('{"announcements": {"skills": ["mining"]}}'), 'a skill is one of the game''s names, in its case');
+SELECT ok(pg_temp.valid('{"announcements": {"skills": ["mining", "SAILING"]}}'), 'skill names ignore case');
+SELECT ok(NOT pg_temp.valid('{"announcements": {"skills": ["Minning"]}}'), 'a skill is one of the game''s names');
+SELECT ok(NOT pg_temp.valid('{"announcements": {"skills": ["Mining", "mining"]}}'), 'skills are distinct whatever their case');
 SELECT ok(NOT pg_temp.valid('{"announcements": {"skills": ["Mining", "Mining"]}}'), 'skills are distinct');
 SELECT ok(NOT pg_temp.valid('{"announcements": {"skills": "Mining"}}'), 'skills is an array');
 SELECT ok(NOT pg_temp.valid('{"announcements": {"drops": [0]}}'), 'an item id is at least 1');
@@ -59,7 +61,7 @@ INSERT INTO scripts.scripts (id, url, title, description, content, published) VA
 INSERT INTO scripts.scripts (id, title, description, content, published) VALUES ('10000000-0000-0000-0000-000000000002', 'Quiet', 'd', 'c', true);
 SET LOCAL ROLE authenticated;
 INSERT INTO scripts.versions (id, files, manifest) VALUES ('10000000-0000-0000-0000-000000000001', ARRAY['main.luau'],
-  '{"announcements": {"skills": ["Mining", "Smithing"], "drops": [4151]}}');
+  '{"announcements": {"skills": ["mining", "Smithing"], "drops": [4151]}}');
 INSERT INTO scripts.versions (id, files, manifest) VALUES ('10000000-0000-0000-0000-000000000002', ARRAY['main.luau'], '{}');
 RESET ROLE;
 
@@ -74,7 +76,7 @@ SELECT set_config('request.jwt.claims', '{"role":"service_role"}', true);
 SET LOCAL ROLE service_role;
 
 SELECT is(pg_temp.level('30000000-0000-0000-0000-000000000001', 'Mining', 85), '(222,111,author,Miner,miner)',
-  'a listed skill at its minimum or above is claimed and returns what the message needs');
+  'a listed skill, in any case, at its minimum or above is claimed and returns what the message needs');
 SELECT throws_ok($$SELECT pg_temp.level('30000000-0000-0000-0000-000000000001', 'Mining', 85)$$, '23514', NULL,
   'the same level can not be announced twice in a session');
 SELECT throws_ok($$SELECT pg_temp.level('30000000-0000-0000-0000-000000000001', 'Mining', 84)$$, '23514', NULL,
