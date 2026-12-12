@@ -1,4 +1,4 @@
--- Schema info: legal documents, one row per published version (the latest is current)
+-- Schema info: legal documents, one row per published version (the latest is current), and messages to users
 
 
 CREATE SCHEMA IF NOT EXISTS "info";
@@ -41,6 +41,28 @@ ALTER TABLE ONLY "info"."acceptances"
 ALTER TABLE ONLY "info"."acceptances"
     ADD CONSTRAINT "acceptances_document_fkey" FOREIGN KEY ("kind", "version") REFERENCES "info"."documents"("kind", "version");
 
+CREATE TABLE IF NOT EXISTS "info"."messages" (
+    "id" bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
+    "user_id" "uuid" NOT NULL,
+    "sent_by" "uuid",
+    "title" "text" NOT NULL,
+    "body" "text" NOT NULL,
+    "microcredits" bigint DEFAULT 0 NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "read_at" timestamp with time zone,
+    CONSTRAINT "messages_title_check" CHECK ("title" = "btrim"("title") AND "char_length"("title") BETWEEN 1 AND 100),
+    CONSTRAINT "messages_body_check" CHECK ("body" = "btrim"("body") AND "char_length"("body") BETWEEN 1 AND 4000),
+    CONSTRAINT "messages_microcredits_check" CHECK ("microcredits" >= 0)
+);
+
+ALTER TABLE ONLY "info"."messages"
+    ADD CONSTRAINT "messages_pkey" PRIMARY KEY ("id");
+
+ALTER TABLE ONLY "info"."messages"
+    ADD CONSTRAINT "messages_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "profiles"."profiles"("id") ON DELETE CASCADE;
+
+CREATE INDEX "messages_user_id_idx" ON "info"."messages" USING "btree" ("user_id", "id" DESC);
+
 -- Versions count up per kind from 1; published documents are immutable
 CREATE OR REPLACE FUNCTION "info"."tr_documents_pre_insert"() RETURNS "trigger"
     LANGUAGE "plpgsql"
@@ -82,8 +104,57 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION "info"."send_message"("p_admin" "uuid", "p_user" "uuid", "p_title" "text", "p_body" "text", "p_microcredits" bigint) RETURNS bigint
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    SET "row_security" TO 'off'
+    AS $$
+DECLARE
+  v_id bigint;
+BEGIN
+  IF p_admin IS NULL OR NOT profiles.is_role(p_admin, 'administrator') THEN
+    RAISE EXCEPTION 'only administrators can send messages' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  IF p_microcredits IS NULL OR p_microcredits < 0 THEN
+    RAISE EXCEPTION 'microcredits must not be negative' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+
+  INSERT INTO info.messages (user_id, sent_by, title, body, microcredits)
+  VALUES (p_user, p_admin, btrim(p_title), btrim(p_body), p_microcredits)
+  RETURNING id INTO v_id;
+
+  IF p_microcredits > 0 THEN
+    PERFORM payments.post_credits(p_user, 'adjustment', p_microcredits, NULL, NULL, NULL, 'message ' || v_id || ': ' || btrim(p_title), NULL, p_admin, p_microcredits);
+  END IF;
+
+  RETURN v_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION "info"."read_messages"("p_up_to" bigint) RETURNS integer
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    SET "row_security" TO 'off'
+    AS $$
+DECLARE
+  v_count integer;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'not allowed' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  UPDATE info.messages SET read_at = now()
+  WHERE user_id = auth.uid() AND id <= p_up_to AND read_at IS NULL;
+
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END;
+$$;
+
 ALTER TABLE "info"."documents" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "info"."acceptances" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "info"."messages" ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "SELECT for EVERYONE" ON "info"."documents" FOR SELECT USING (true);
 
@@ -91,6 +162,8 @@ CREATE POLICY "INSERT for ADMINISTRATOR" ON "info"."documents" FOR INSERT TO "au
 
 -- Users read their own acceptances
 CREATE POLICY "SELECT for OWNER" ON "info"."acceptances" FOR SELECT TO "authenticated" USING (("user_id" = ( SELECT "auth"."uid"() AS "uid")));
+
+CREATE POLICY "SELECT for OWNER" ON "info"."messages" FOR SELECT TO "authenticated" USING (("user_id" = ( SELECT "auth"."uid"() AS "uid")));
 
 GRANT USAGE ON SCHEMA "info" TO "anon", "authenticated", "service_role";
 
@@ -108,3 +181,13 @@ GRANT ALL ON TABLE "info"."acceptances" TO "service_role";
 
 REVOKE ALL ON FUNCTION "info"."accept_terms"("p_kind" "info"."kind", "p_version" integer) FROM PUBLIC, "anon", "authenticated";
 GRANT EXECUTE ON FUNCTION "info"."accept_terms"("p_kind" "info"."kind", "p_version" integer) TO "authenticated", "service_role";
+
+REVOKE ALL ON TABLE "info"."messages" FROM "anon", "authenticated";
+GRANT SELECT ("id", "user_id", "title", "body", "microcredits", "created_at", "read_at") ON TABLE "info"."messages" TO "authenticated";
+GRANT ALL ON TABLE "info"."messages" TO "service_role";
+
+REVOKE ALL ON FUNCTION "info"."send_message"("p_admin" "uuid", "p_user" "uuid", "p_title" "text", "p_body" "text", "p_microcredits" bigint) FROM PUBLIC, "anon", "authenticated";
+GRANT EXECUTE ON FUNCTION "info"."send_message"("p_admin" "uuid", "p_user" "uuid", "p_title" "text", "p_body" "text", "p_microcredits" bigint) TO "service_role";
+
+REVOKE ALL ON FUNCTION "info"."read_messages"("p_up_to" bigint) FROM PUBLIC, "anon", "authenticated";
+GRANT EXECUTE ON FUNCTION "info"."read_messages"("p_up_to" bigint) TO "authenticated";

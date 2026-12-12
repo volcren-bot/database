@@ -88,6 +88,11 @@ Production is migrated by pasting files into the Supabase SQL editor, which does
 - **Secrets are write-only.** Clients change endpoints only through `webhooks.save_endpoint`, which validates the URL (https, a host name, no credentials) and up to 8 custom headers (no reserved, hop-by-hop or `X-Volcren-*` names, printable ASCII). A null bearer token or header value keeps the stored one, and an empty token clears it. Column grants keep `bearer_token` and `header_values` from every client; owners see `has_bearer`, `header_names` and the `signing_secret` they verify signatures with (`rotate_signing_secret`).
 - **Delivery**: `claim_deliveries` (`service_role`) leases due rows for 2 minutes with `SKIP LOCKED` and first fails the pending ones of endpoints that were turned off or whose owner lost access. `finish_delivery` records each attempt: a 2xx delivers and resets the endpoint's `failures`; a retryable failure waits 1 min, 5 min, 30 min, 2 h, then 6 h, for 6 attempts in all; 15 failed attempts in a row turn the endpoint off with a `disabled_reason`, and turning it back on clears both. Pings get one attempt and never count. `delete_old_deliveries` runs daily from pg_cron and drops deliveries finished over 30 days ago.
 
+## Messages (schema `info`)
+
+- An administrator sends one user a message through `info.send_message` (`service_role`, role checked inside, like `adjust_credits`), from the webapp's admin page. Its optional `microcredits` are credited in the same transaction as bonus (`credit_kind` `adjustment`, the administrator as `granted_by`, the note naming the message), so authors aren't paid on what they buy, like referral rewards.
+- Owners read their messages through RLS; `sent_by` is not granted, so the administrator's identity stays hidden. `info.read_messages(p_up_to)` (authenticated) marks read only messages up to the newest one the inbox showed, so one sent meanwhile stays unread. The website and the loader (through `GET /launcher/messages`) show the same inbox, so reading in one clears the badge in both.
+
 ## Privacy rules
 
 - Discord is the only login. `profiles.require_discord` rejects every other provider at insert.
