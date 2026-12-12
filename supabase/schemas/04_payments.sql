@@ -173,15 +173,18 @@ CREATE TABLE IF NOT EXISTS "payments"."sessions" (
     "fee_charged" bigint DEFAULT 0 NOT NULL,
     "share_accrued" bigint DEFAULT 0 NOT NULL,
     "charged_minutes" bigint DEFAULT 0 NOT NULL,
+    "charged" bigint DEFAULT 0 NOT NULL,
+    "bonus_charged" bigint DEFAULT 0 NOT NULL,
     CONSTRAINT "sessions_price_check" CHECK ("price" >= 0),
     CONSTRAINT "sessions_unpaid_check" CHECK ("unpaid" >= 0),
     CONSTRAINT "sessions_fee_check" CHECK ("fee_accrued" >= 0 AND "fee_charged" >= 0),
     CONSTRAINT "sessions_share_check" CHECK ("share_accrued" >= 0 AND "share_accrued" < 10000),
     CONSTRAINT "sessions_charged_minutes_check" CHECK ("charged_minutes" >= 0),
+    CONSTRAINT "sessions_charged_check" CHECK ("charged" >= 0 AND "bonus_charged" >= 0 AND "bonus_charged" <= "charged"),
     CONSTRAINT "sessions_end_check" CHECK (("ended_at" IS NULL) = ("end_reason" IS NULL))
 );
 
-COMMENT ON TABLE "payments"."sessions" IS 'Usage sessions, in microcredits. price is microcredits per hour, fixed when the session starts (0 for free scripts and for the author and tester+); after n charged minutes the script has cost ceil(price x n / 60). unpaid is the part of a charge the balance could not cover. fee_accrued is the extra-session fee owed in microcredit-minutes (a microcredit is charged per 43200), fee_charged the fee microcredits charged so far. charged_minutes counts the minutes billed so far. share_accrued is the author''s share not yet paid, in 1/10000 microcredits: a whole microcredit is paid once it adds up.';
+COMMENT ON TABLE "payments"."sessions" IS 'Usage sessions, in microcredits. price is microcredits per hour, fixed when the session starts (0 for free scripts and for the author and tester+); after n charged minutes the script has cost ceil(price x n / 60). unpaid is the part of a charge the balance could not cover. fee_accrued is the extra-session fee owed in microcredit-minutes (a microcredit is charged per 43200), fee_charged the fee microcredits charged so far. charged_minutes counts the minutes billed so far. charged is the microcredits taken from the balance so far, fee included, and bonus_charged the bonus part of it: the sums of the session''s credits_ledger rows, kept here so the balance history shows a session as one line. share_accrued is the author''s share not yet paid, in 1/10000 microcredits: a whole microcredit is paid once it adds up.';
 
 CREATE TABLE IF NOT EXISTS "payments"."agent_sessions" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
@@ -269,6 +272,8 @@ ALTER TABLE ONLY "payments"."earnings_ledger"
 CREATE INDEX "payments_user_id_idx" ON "payments"."payments" USING "btree" ("user_id", "created_at" DESC);
 
 CREATE INDEX "credits_ledger_user_id_idx" ON "payments"."credits_ledger" USING "btree" ("user_id", "id" DESC);
+
+CREATE INDEX "credits_ledger_unsessioned_idx" ON "payments"."credits_ledger" USING "btree" ("user_id", "created_at" DESC) WHERE ("session_id" IS NULL);
 
 -- The admin page lists staff adjustments, which are rare among the per-minute usage rows
 CREATE INDEX "credits_ledger_adjustments_idx" ON "payments"."credits_ledger" USING "btree" ("id" DESC) WHERE ("kind" = 'adjustment'::"payments"."credit_kind");
@@ -529,9 +534,9 @@ BEGIN
 
   PERFORM payments.post_credits(v_session.user_id, 'usage', -v_charged, NULL, v_session.script_id, p_minutes, NULL, p_session, NULL, -v_bonus, v_fee_paid);
 
-  IF v_fee_paid > 0 THEN
-    UPDATE payments.sessions SET fee_charged = fee_charged + v_fee_paid WHERE id = p_session;
-  END IF;
+  UPDATE payments.sessions
+  SET charged = charged + v_charged, bonus_charged = bonus_charged + v_bonus, fee_charged = fee_charged + v_fee_paid
+  WHERE id = p_session;
 
   -- the author's share is of the script's part only, with fractions of a microcredit carried; the part paid with bonus microcredits is lost
   v_share_accrued := v_session.share_accrued + (v_charged - v_fee_paid) * (10000 - (SELECT platform_fee_bps FROM payments.config));

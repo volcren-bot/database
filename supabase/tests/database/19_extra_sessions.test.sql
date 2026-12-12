@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(45);
+SELECT plan(47);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -81,6 +81,7 @@ SELECT is(payments.heartbeat_session((SELECT id FROM s WHERE name = 'b')), true,
 SELECT is(pg_temp.credits('00000000-0000-0000-0000-000000000002'), (100000 - 14400 - 1000)::bigint, 'a day costs the price plus 1000 credits of fee');
 SELECT is((SELECT (amount, fee, bonus) FROM payments.credits_ledger WHERE session_id = (SELECT id FROM s WHERE name = 'b')), (-15400::bigint, 1000::bigint, 0::bigint), 'the ledger row records the fee part');
 SELECT is((SELECT (fee_accrued, fee_charged) FROM payments.sessions WHERE id = (SELECT id FROM s WHERE name = 'b')), (0::bigint, 1000::bigint), 'the session carries no remainder and remembers the fee charged');
+SELECT is((SELECT (charged, bonus_charged) FROM payments.sessions WHERE id = (SELECT id FROM s WHERE name = 'b')), (15400::bigint, 0::bigint), 'the session keeps the total its ledger rows charged');
 SELECT is((SELECT amount FROM payments.earnings_ledger WHERE session_id = (SELECT id FROM s WHERE name = 'b')), 11520::bigint, 'the author gets 80% of the price part only');
 
 -- the fee accrues in credit-minutes and is charged a whole credit at a time
@@ -148,6 +149,7 @@ SELECT pg_temp.older((SELECT id FROM s WHERE name = 'k'), interval '5 seconds');
 SELECT pg_temp.age((SELECT id FROM s WHERE name = 'k'), interval '100 minutes');
 SELECT payments.heartbeat_session((SELECT id FROM s WHERE name = 'k'));
 SELECT is((SELECT (amount, bonus) FROM payments.credits_ledger WHERE session_id = (SELECT id FROM s WHERE name = 'k')), (-1000::bigint, -90::bigint), '1000 credits spent from a balance that is 1/11 bonus take 90 bonus credits');
+SELECT is((SELECT (charged, bonus_charged) FROM payments.sessions WHERE id = (SELECT id FROM s WHERE name = 'k')), (1000::bigint, 90::bigint), 'and the bonus part of it');
 SELECT is((SELECT (microcredits, bonus_microcredits) FROM payments.accounts WHERE user_id = '00000000-0000-0000-0000-000000000004'), (10000::bigint, 910::bigint), 'the account keeps the rest');
 SELECT is((SELECT (amount, bonus) FROM payments.earnings_ledger WHERE session_id = (SELECT id FROM s WHERE name = 'k')), (728::bigint, 72::bigint), 'the author is paid 800 less the 9% paid with bonus, which is recorded as lost');
 SELECT is((SELECT earnings FROM payments.accounts WHERE user_id = '00000000-0000-0000-0000-000000000001'), (23040 + 728)::bigint, 'and the earnings balance moved by the paid part only: two days of the second instance and this sale');
