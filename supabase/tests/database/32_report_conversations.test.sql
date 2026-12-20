@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(48);
+SELECT plan(50);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -134,6 +134,8 @@ UPDATE feedback.reports SET status = 'resolved' WHERE id = (SELECT id FROM r WHE
 UPDATE feedback.reports SET status = 'resolved' WHERE id = (SELECT id FROM r WHERE name = 'run');
 SELECT results_eq($$SELECT username, by_script_author, body, status::text FROM feedback.list_messages((SELECT id FROM r WHERE name = 'run')) OFFSET 3$$,
   $$VALUES ('author', true, NULL::text, 'resolved')$$, 'a status change joins the thread once');
+SELECT is((SELECT status_by FROM feedback.list_reports(p_id => (SELECT id FROM r WHERE name = 'run'))), 'author', 'list_reports says who set the status');
+SELECT is((SELECT status_by FROM feedback.list_reports(p_id => (SELECT id FROM r WHERE name = 'client'))), NULL, 'and nobody for a status never changed');
 SELECT pg_temp.service();
 SELECT is(pg_temp.unread('run'), ARRAY['runner'], 'and tells the reporter only');
 SELECT pg_temp.act('00000000-0000-0000-0000-000000000001');
