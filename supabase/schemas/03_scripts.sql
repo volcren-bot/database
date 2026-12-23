@@ -136,12 +136,12 @@ COMMENT ON TABLE "scripts"."injectors" IS 'Client releases (version YYYY.MM.DD-<
 COMMENT ON COLUMN "scripts"."injectors"."retired_at" IS 'Set by retire_injector once the release can no longer run (an IPC or game-update break). Every revision pinned to it stops being runnable.';
 
 
--- Validates a revision's file list: 1-500 unique safe paths (same rules as validFileName in the webapp)
+-- Validates a revision's file list: at least one, unique safe paths (same rules as validFileName in the webapp); tr_versions_pre_insert caps the count at scripts.config.max_revision_files
 CREATE OR REPLACE FUNCTION "scripts"."valid_files"("files" "text"[]) RETURNS boolean
     LANGUAGE "sql" IMMUTABLE
     SET "search_path" TO ''
     AS $$
-  SELECT cardinality(files) BETWEEN 1 AND 500
+  SELECT cardinality(files) >= 1
     AND cardinality(files) = (SELECT count(DISTINCT f) FROM unnest(files) f)
     AND NOT EXISTS (
       SELECT 1 FROM unnest(files) f
@@ -365,6 +365,7 @@ CREATE TABLE IF NOT EXISTS "scripts"."config" (
     "scripter_min_users" integer DEFAULT 5 NOT NULL,
     "scripter_min_minutes" integer DEFAULT 10 NOT NULL,
     "scripter_reapply_days" integer DEFAULT 30 NOT NULL,
+    "max_revision_files" integer DEFAULT 500 NOT NULL,
     CONSTRAINT "config_singleton" CHECK ("id"),
     CONSTRAINT "config_scripter_check" CHECK (
         "scripter_min_scripts" > 0 AND "scripter_min_users" > 0 AND "scripter_min_minutes" > 0 AND "scripter_reapply_days" >= 0
@@ -372,6 +373,7 @@ CREATE TABLE IF NOT EXISTS "scripts"."config" (
     CONSTRAINT "config_check" CHECK (
         "max_community_scripts" > 0 AND "max_community_bytes" > 0 AND "max_open_share_codes" > 0
         AND "max_share_code_days" > 0 AND "redeem_max_failures" > 0 AND "redeem_window_minutes" > 0
+        AND "max_revision_files" > 0
     )
 );
 
@@ -392,6 +394,8 @@ COMMENT ON COLUMN "scripts"."config"."scripter_min_users" IS 'Distinct other, un
 COMMENT ON COLUMN "scripts"."config"."scripter_min_minutes" IS 'Billed minutes one session needs for its user to count towards scripter_min_users.';
 
 COMMENT ON COLUMN "scripts"."config"."scripter_reapply_days" IS 'Days after a rejected scripter application before the contributor can apply again.';
+
+COMMENT ON COLUMN "scripts"."config"."max_revision_files" IS 'Files a revision can have, for every author (tr_versions_pre_insert).';
 
 -- Hashes only; single-use, redeem_share_code marks it used and grants in one step
 CREATE TABLE IF NOT EXISTS "scripts"."share_codes" (
@@ -972,6 +976,7 @@ CREATE OR REPLACE FUNCTION "scripts"."tr_versions_pre_insert"() RETURNS "trigger
     AS $$
 DECLARE
   v_author uuid;
+  v_max_files integer := (SELECT c.max_revision_files FROM scripts.config c);
 BEGIN
   UPDATE scripts.protected
   SET last_revision = last_revision + 1
@@ -980,6 +985,10 @@ BEGIN
 
   NEW.status := 'pending';
   NEW.published_at := NULL;
+
+  IF cardinality(NEW.files) > v_max_files THEN
+    RAISE EXCEPTION 'a revision can have at most % files', v_max_files USING ERRCODE = 'check_violation';
+  END IF;
 
   -- A single file is the entry. With several, the uploader has to say which one.
   IF NEW.entry IS NULL AND cardinality(NEW.files) = 1 THEN

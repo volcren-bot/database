@@ -43,6 +43,9 @@ SELECT is((SELECT revision FROM scripts.protected WHERE id = '10000000-0000-0000
 SELECT is((SELECT last_revision FROM scripts.protected WHERE id = '10000000-0000-0000-0000-000000000001'), 1, 'the allocator moved');
 SELECT is((SELECT count(*)::int FROM public.test_http_log), 0, 'inserting a revision fires no webhook');
 SELECT throws_ok($$INSERT INTO scripts.versions (id, files) VALUES ('10000000-0000-0000-0000-000000000001', ARRAY['x'])$$, '23505', NULL, 'a second pending revision is rejected');
+UPDATE scripts.config SET max_revision_files = 2;
+SELECT throws_ok($$INSERT INTO scripts.versions (id, files, entry) VALUES ('10000000-0000-0000-0000-000000000001', ARRAY['a', 'b', 'c'], 'a')$$, '23514', 'a revision can have at most 2 files', 'a revision with more files than scripts.config.max_revision_files is rejected');
+UPDATE scripts.config SET max_revision_files = 500;
 SELECT is((SELECT can_access FROM (SELECT scripts.can_access('00000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001')) t(can_access)), false, 'a script without a live revision cannot be run, even by its author');
 
 -- uploads
@@ -111,8 +114,7 @@ SELECT throws_ok($$INSERT INTO scripts.versions (id, files, entry) VALUES ('1000
 -- revision file names
 SELECT is(scripts.valid_files(ARRAY['main.luau', 'lib/util.luau', 'a_b-c..d', '.config']), true, 'plain names and subfolders are valid');
 SELECT is(scripts.valid_files('{}'), false, 'a revision needs a file');
-SELECT is(scripts.valid_files((SELECT array_agg('f' || i) FROM generate_series(1, 500) i)), true, '500 files are allowed');
-SELECT is(scripts.valid_files((SELECT array_agg('f' || i) FROM generate_series(1, 501) i)), false, '501 files are not');
+SELECT is(scripts.valid_files((SELECT array_agg('f' || i) FROM generate_series(1, 1000) i)), true, 'valid_files leaves the file count to scripts.config');
 SELECT is(scripts.valid_files(ARRAY['main.luau', 'main.luau']), false, 'file names must be unique');
 SELECT is((SELECT bool_or(scripts.valid_files(ARRAY[f])) FROM unnest(ARRAY['../x', 'a/../b', '.', 'a/./b', '/a', 'a/', 'a//b', 'a b', 'a\b', 'ä', repeat('a', 201)]) f), false, 'traversal, empty segments, other characters and long names are rejected');
 SELECT is(scripts.valid_files(ARRAY[NULL::text]), false, 'a null file name is rejected');
