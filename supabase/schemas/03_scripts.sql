@@ -163,6 +163,7 @@ DECLARE
   v_announcements jsonb := manifest -> 'announcements';
   v_goal jsonb;
   v_field jsonb;
+  v_list text;
 BEGIN
   IF manifest IS NULL THEN
     RETURN true;
@@ -178,7 +179,7 @@ BEGIN
 
   IF v_announcements IS NOT NULL THEN
     IF jsonb_typeof(v_announcements) <> 'object'
-       OR EXISTS (SELECT 1 FROM jsonb_object_keys(v_announcements) k WHERE k NOT IN ('skills', 'drops')) THEN
+       OR EXISTS (SELECT 1 FROM jsonb_object_keys(v_announcements) k WHERE k NOT IN ('skills', 'drops', 'uniques')) THEN
       RETURN false;
     END IF;
 
@@ -204,13 +205,15 @@ BEGIN
       END IF;
     END IF;
 
-    IF v_announcements ? 'drops' THEN
-      IF jsonb_typeof(v_announcements -> 'drops') <> 'array' OR jsonb_array_length(v_announcements -> 'drops') > 500 THEN
+    FOREACH v_list IN ARRAY ARRAY['drops', 'uniques'] LOOP
+      CONTINUE WHEN NOT v_announcements ? v_list;
+
+      IF jsonb_typeof(v_announcements -> v_list) <> 'array' OR jsonb_array_length(v_announcements -> v_list) > 500 THEN
         RETURN false;
       END IF;
 
       IF EXISTS (
-        SELECT 1 FROM jsonb_array_elements(v_announcements -> 'drops') d
+        SELECT 1 FROM jsonb_array_elements(v_announcements -> v_list) d
         WHERE CASE WHEN jsonb_typeof(d) = 'number'
           THEN (d::text)::numeric % 1 <> 0 OR (d::text)::numeric NOT BETWEEN 1 AND 2147483647
           ELSE true END
@@ -218,9 +221,16 @@ BEGIN
         RETURN false;
       END IF;
 
-      IF (SELECT count(DISTINCT (d::text)::numeric) FROM jsonb_array_elements(v_announcements -> 'drops') d) <> jsonb_array_length(v_announcements -> 'drops') THEN
+      IF (SELECT count(DISTINCT (d::text)::numeric) FROM jsonb_array_elements(v_announcements -> v_list) d) <> jsonb_array_length(v_announcements -> v_list) THEN
         RETURN false;
       END IF;
+    END LOOP;
+
+    IF EXISTS (
+      SELECT 1 FROM jsonb_array_elements(COALESCE(v_announcements -> 'drops', '[]'::jsonb)) d
+      JOIN jsonb_array_elements(COALESCE(v_announcements -> 'uniques', '[]'::jsonb)) u ON (d::text)::numeric = (u::text)::numeric
+    ) THEN
+      RETURN false;
     END IF;
   END IF;
 

@@ -198,7 +198,7 @@ CREATE TABLE IF NOT EXISTS "stats"."config" (
     CONSTRAINT "config_achievements_check" CHECK ("achievement_min_drop_value" >= 0 AND "achievements_per_hour" > 0)
 );
 
-COMMENT ON COLUMN "stats"."config"."achievement_min_drop_value" IS 'The least a tradeable drop, in gp for the whole stack, must be worth to be announced in the Discord achievements channel. Untradeable drops, which have no value, need only be listed.';
+COMMENT ON COLUMN "stats"."config"."achievement_min_drop_value" IS 'The least a tradeable drop, in gp for the whole stack, must be worth to be announced in the Discord achievements channel. Untradeable drops, which have no value, and the items a manifest lists under uniques need only be listed.';
 
 COMMENT ON COLUMN "stats"."config"."achievements_per_hour" IS 'Announcements a user can post in any hour.';
 
@@ -250,6 +250,7 @@ DECLARE
   v_config stats.config%ROWTYPE;
   v_announcements jsonb;
   v_min_level integer;
+  v_unique boolean;
 BEGIN
   IF (p_skill IS NULL) = (p_item IS NULL) THEN
     RAISE EXCEPTION 'An achievement is either a level or a drop' USING errcode = '22023';
@@ -290,13 +291,14 @@ BEGIN
       RAISE EXCEPTION 'This session already announced % level %', p_skill, p_level USING errcode = '23514';
     END IF;
   ELSE
-    IF NOT COALESCE(v_announcements -> 'drops', '[]'::jsonb) @> jsonb_build_array(p_item) THEN
+    v_unique := COALESCE(v_announcements -> 'uniques', '[]'::jsonb) @> jsonb_build_array(p_item);
+    IF NOT v_unique AND NOT COALESCE(v_announcements -> 'drops', '[]'::jsonb) @> jsonb_build_array(p_item) THEN
       RAISE EXCEPTION 'The script doesn''t announce item %', p_item USING errcode = '23514';
     END IF;
     IF p_quantity IS NULL OR p_quantity < 1 OR p_value < 0 THEN
       RAISE EXCEPTION 'A drop needs a quantity, and a value unless it is untradeable' USING errcode = '22023';
     END IF;
-    IF p_value IS NOT NULL AND p_value < v_config.achievement_min_drop_value THEN
+    IF NOT v_unique AND p_value IS NOT NULL AND p_value < v_config.achievement_min_drop_value THEN
       RAISE EXCEPTION 'Only drops worth % gp or more are announced', v_config.achievement_min_drop_value USING errcode = '23514';
     END IF;
   END IF;

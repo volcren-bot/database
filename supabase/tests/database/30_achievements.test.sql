@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(39);
+SELECT plan(43);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_discord text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -38,7 +38,10 @@ $$;
 SELECT ok(pg_temp.valid('{"announcements": {"skills": ["Mining", "Sailing"], "drops": [4151, 2147483647]}}'), 'announcements with skills and drops are valid');
 SELECT ok(pg_temp.valid('{"announcements": {}}'), 'announcements may list nothing');
 SELECT ok(NOT pg_temp.valid('{"announcements": []}'), 'announcements is an object');
-SELECT ok(NOT pg_temp.valid('{"announcements": {"levels": ["Mining"]}}'), 'announcements has only skills and drops');
+SELECT ok(NOT pg_temp.valid('{"announcements": {"levels": ["Mining"]}}'), 'announcements has only skills, drops and uniques');
+SELECT ok(pg_temp.valid('{"announcements": {"drops": [4151], "uniques": [12922, 2147483647]}}'), 'uniques list item ids');
+SELECT ok(NOT pg_temp.valid('{"announcements": {"uniques": ["12922"]}}'), 'a unique is an item id like a drop');
+SELECT ok(NOT pg_temp.valid('{"announcements": {"drops": [4151], "uniques": [4151]}}'), 'an item is a drop or a unique, not both');
 SELECT ok(pg_temp.valid('{"announcements": {"skills": ["mining", "SAILING"]}}'), 'skill names ignore case');
 SELECT ok(NOT pg_temp.valid('{"announcements": {"skills": ["Minning"]}}'), 'a skill is one of the game''s names');
 SELECT ok(NOT pg_temp.valid('{"announcements": {"skills": ["Mining", "mining"]}}'), 'skills are distinct whatever their case');
@@ -61,7 +64,7 @@ INSERT INTO scripts.scripts (id, url, title, description, content, published) VA
 INSERT INTO scripts.scripts (id, title, description, content, published) VALUES ('10000000-0000-0000-0000-000000000002', 'Quiet', 'd', 'c', true);
 SET LOCAL ROLE authenticated;
 INSERT INTO scripts.versions (id, files, manifest) VALUES ('10000000-0000-0000-0000-000000000001', ARRAY['main.luau'],
-  '{"announcements": {"skills": ["mining", "Smithing"], "drops": [4151]}}');
+  '{"announcements": {"skills": ["mining", "Smithing"], "drops": [4151], "uniques": [12922]}}');
 INSERT INTO scripts.versions (id, files, manifest) VALUES ('10000000-0000-0000-0000-000000000002', ARRAY['main.luau'], '{}');
 RESET ROLE;
 
@@ -101,6 +104,8 @@ SELECT throws_ok($$SELECT pg_temp.drop('30000000-0000-0000-0000-000000000001', 4
   'a drop worth less than the minimum is refused');
 SELECT is(pg_temp.drop('30000000-0000-0000-0000-000000000001', 4151, 1, NULL), '(222,111,author,Miner,miner)',
   'a listed untradeable item, which has no value, is claimed');
+SELECT is(pg_temp.drop('30000000-0000-0000-0000-000000000001', 12922, 1, 1), '(222,111,author,Miner,miner)',
+  'a unique is claimed whatever it is worth');
 SELECT throws_ok($$SELECT pg_temp.drop('30000000-0000-0000-0000-000000000001', 995, 1, 5000000)$$, '23514', NULL,
   'an item the script doesn''t list is refused');
 SELECT throws_ok($$SELECT pg_temp.drop('30000000-0000-0000-0000-000000000001', 4151, 0, 5000000)$$, '22023', NULL,
@@ -115,9 +120,9 @@ SELECT throws_ok($$SELECT pg_temp.level('30000000-0000-0000-0000-000000000004', 
 SELECT throws_ok($$SELECT pg_temp.level('30000000-0000-0000-0000-000000000003', 'Mining', 90)$$, '23514', NULL,
   'a script without announcements in its manifest can''t announce');
 
-SELECT is((SELECT count(*)::int FROM stats.achievements WHERE user_id = '00000000-0000-0000-0000-000000000002'), 4, 'only what was claimed is logged');
+SELECT is((SELECT count(*)::int FROM stats.achievements WHERE user_id = '00000000-0000-0000-0000-000000000002'), 5, 'only what was claimed is logged');
 
-UPDATE stats.config SET achievements_per_hour = 4;
+UPDATE stats.config SET achievements_per_hour = 5;
 SELECT throws_ok($$SELECT pg_temp.level('30000000-0000-0000-0000-000000000001', 'Mining', 95)$$, '54000', NULL,
   'a user can''t announce more than the hourly limit');
 RESET ROLE;
