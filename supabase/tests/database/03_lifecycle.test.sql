@@ -111,8 +111,8 @@ SELECT throws_ok($$INSERT INTO scripts.versions (id, files, entry) VALUES ('1000
 -- revision file names
 SELECT is(scripts.valid_files(ARRAY['main.luau', 'lib/util.luau', 'a_b-c..d', '.config']), true, 'plain names and subfolders are valid');
 SELECT is(scripts.valid_files('{}'), false, 'a revision needs a file');
-SELECT is(scripts.valid_files((SELECT array_agg('f' || i) FROM generate_series(1, 50) i)), true, '50 files are allowed');
-SELECT is(scripts.valid_files((SELECT array_agg('f' || i) FROM generate_series(1, 51) i)), false, '51 files are not');
+SELECT is(scripts.valid_files((SELECT array_agg('f' || i) FROM generate_series(1, 500) i)), true, '500 files are allowed');
+SELECT is(scripts.valid_files((SELECT array_agg('f' || i) FROM generate_series(1, 501) i)), false, '501 files are not');
 SELECT is(scripts.valid_files(ARRAY['main.luau', 'main.luau']), false, 'file names must be unique');
 SELECT is((SELECT bool_or(scripts.valid_files(ARRAY[f])) FROM unnest(ARRAY['../x', 'a/../b', '.', 'a/./b', '/a', 'a/', 'a//b', 'a b', 'a\b', 'ä', repeat('a', 201)]) f), false, 'traversal, empty segments, other characters and long names are rejected');
 SELECT is(scripts.valid_files(ARRAY[NULL::text]), false, 'a null file name is rejected');

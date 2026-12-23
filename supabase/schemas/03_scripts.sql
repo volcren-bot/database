@@ -136,12 +136,12 @@ COMMENT ON TABLE "scripts"."injectors" IS 'Client releases (version YYYY.MM.DD-<
 COMMENT ON COLUMN "scripts"."injectors"."retired_at" IS 'Set by retire_injector once the release can no longer run (an IPC or game-update break). Every revision pinned to it stops being runnable.';
 
 
--- Validates a revision's file list: 1-50 unique safe paths (same rules as validFileName in the webapp)
+-- Validates a revision's file list: 1-500 unique safe paths (same rules as validFileName in the webapp)
 CREATE OR REPLACE FUNCTION "scripts"."valid_files"("files" "text"[]) RETURNS boolean
     LANGUAGE "sql" IMMUTABLE
     SET "search_path" TO ''
     AS $$
-  SELECT cardinality(files) BETWEEN 1 AND 50
+  SELECT cardinality(files) BETWEEN 1 AND 500
     AND cardinality(files) = (SELECT count(DISTINCT f) FROM unnest(files) f)
     AND NOT EXISTS (
       SELECT 1 FROM unnest(files) f
