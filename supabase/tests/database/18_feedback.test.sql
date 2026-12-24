@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(112);
+SELECT plan(115);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -86,6 +86,20 @@ SELECT throws_ok($$SELECT feedback.score_session('00000000-0000-0000-0000-000000
 SELECT throws_ok($$SELECT feedback.score_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'other'), 5)$$, 'P0002', 'session not found', 'another account''s session looks like a missing one');
 SELECT throws_ok($$SELECT feedback.score_session('00000000-0000-0000-0000-000000000004', '10000000-0000-0000-0000-00000000dead', 5)$$, 'P0002', 'session not found', 'an unknown session is not found');
 SELECT throws_ok($$SELECT feedback.score_session('00000000-0000-0000-0000-000000000004', (SELECT id FROM s WHERE name = 'old'), 5)$$, '22023', 'session too old', 'a session that ended over 24 hours ago cannot be scored');
+SELECT set_config('request.jwt.claims', '', true);
+INSERT INTO feedback.scores (script_id, user_id, session_id, revision, score)
+VALUES ('10000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000005', (SELECT id FROM s WHERE name = 'other'), 1, 6);
+SET LOCAL ROLE service_role;
+SELECT results_eq($$SELECT script_id, title, count, average FROM feedback.script_scores() ORDER BY script_id$$,
+  $$VALUES ('10000000-0000-0000-0000-000000000001'::uuid, 'S 10000000-0000-0000-0000-000000000001', 2::bigint, 7.50),
+           ('10000000-0000-0000-0000-000000000002'::uuid, 'S 10000000-0000-0000-0000-000000000002', 0::bigint, NULL::numeric)$$,
+  'script_scores averages each script and keeps the unscored ones');
+RESET ROLE;
+DELETE FROM feedback.scores WHERE user_id = '00000000-0000-0000-0000-000000000005';
+SET LOCAL ROLE authenticated;
+SELECT throws_ok($$SELECT * FROM feedback.script_scores()$$, '42501', NULL, 'clients cannot read every script''s scores');
+RESET ROLE;
+SELECT ok(NOT has_function_privilege('anon', 'feedback.script_scores()', 'EXECUTE'), 'nor can visitors');
 
 -- reporting
 CREATE TEMP TABLE r (name text PRIMARY KEY, id uuid);
