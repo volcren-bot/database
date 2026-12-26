@@ -69,7 +69,7 @@ SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts'
 
 SELECT pg_temp.act('00000000-0000-0000-0000-000000000003');
 SELECT is((SELECT count(*)::int FROM scripts.scripts), 1, 'another scripter does not see the draft');
-SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts'), 0, 'another scripter cannot read the bucket');
+SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts'), 1, 'another scripter reads the files of a script they see');
 
 SELECT pg_temp.act('00000000-0000-0000-0000-000000000005');
 SELECT is((SELECT count(*)::int FROM scripts.scripts), 2, 'a moderator sees every script');

@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(70);
+SELECT plan(73);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -259,11 +259,11 @@ SET LOCAL ROLE authenticated;
 SELECT lives_ok($$SELECT scripts.publish_version('20000000-0000-0000-0000-000000000002', 1)$$, 'or fit a cap');
 RESET ROLE;
 
--- tester+ read community files
+-- tester+ read the files of every script they can see
 SET LOCAL ROLE authenticated;
 SELECT pg_temp.act('00000000-0000-0000-0000-000000000002');
 SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts' AND name LIKE '10000000-0000-0000-0000-000000000020/%'), 2, 'a tester reads the files of a community script');
-SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts' AND name LIKE '20000000-0000-0000-0000-000000000002/%'), 0, 'but not those of an official script');
+SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts' AND name LIKE '20000000-0000-0000-0000-000000000002/%'), 0, 'but not those of an official script they cannot see');
 SELECT is((SELECT count(*)::int FROM scripts.versions WHERE id = '10000000-0000-0000-0000-000000000020'), 1, 'nor only the files: the revision list too');
 SELECT pg_temp.act('00000000-0000-0000-0000-000000000004');
 SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts' AND name LIKE '10000000-0000-0000-0000-000000000020/%'), 0, 'a user reads no files');
@@ -274,6 +274,15 @@ UPDATE profiles.profiles SET banned_at = now() WHERE id = '00000000-0000-0000-00
 SET LOCAL ROLE authenticated;
 SELECT pg_temp.act('00000000-0000-0000-0000-000000000002');
 SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts' AND name LIKE '10000000-0000-0000-0000-000000000020/%'), 0, 'a tester loses a banned author''s files');
+RESET ROLE;
+
+UPDATE scripts.metadata SET stage = 'stable', type = 'premium', price = 7 WHERE id = '20000000-0000-0000-0000-000000000002';
+UPDATE scripts.scripts SET published = true WHERE id = '20000000-0000-0000-0000-000000000002';
+SET LOCAL ROLE authenticated;
+SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts' AND name LIKE '20000000-0000-0000-0000-000000000002/%'), 1, 'a tester reads the files of a premium script on sale');
+SELECT is((SELECT count(*)::int FROM scripts.versions WHERE id = '20000000-0000-0000-0000-000000000002'), 1, 'and its revisions');
+SELECT pg_temp.act('00000000-0000-0000-0000-000000000004');
+SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts' AND name LIKE '20000000-0000-0000-0000-000000000002/%'), 0, 'a user reads none of it');
 RESET ROLE;
 
 SELECT * FROM finish();

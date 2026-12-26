@@ -661,16 +661,6 @@ CREATE OR REPLACE FUNCTION "scripts"."has_grant"("user_id" "uuid", "script_id" "
 $$;
 
 
--- Community script with an unbanned author, readable by tester+
-CREATE OR REPLACE FUNCTION "scripts"."is_reviewable"("script_id" "uuid") RETURNS boolean
-    LANGUAGE "sql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    SET "row_security" TO 'off'
-    AS $$
-  SELECT scripts.author_is_community(script_id) AND NOT scripts.author_is_banned(script_id);
-$$;
-
-
 -- Computed columns for listings, only describing scripts the caller can already see
 CREATE OR REPLACE FUNCTION "scripts"."is_community"("s" "scripts"."scripts") RETURNS boolean
     LANGUAGE "sql" STABLE
@@ -1540,7 +1530,7 @@ CREATE POLICY "SELECT for ALLOWED" ON "scripts"."protected" FOR SELECT USING ("s
 -- File lists are internal; regular users read only protected.revision
 CREATE POLICY "SELECT for AUTHOR" ON "scripts"."versions" FOR SELECT TO "authenticated"
     USING ("scripts"."is_author"("profiles"."uid"(), "id") OR "profiles"."min_role"("profiles"."uid"(), 'moderator'::"profiles"."roles")
-           OR ("profiles"."min_role"("profiles"."uid"(), 'tester'::"profiles"."roles") AND "scripts"."is_reviewable"("id")));
+           OR ("profiles"."min_role"("profiles"."uid"(), 'tester'::"profiles"."roles") AND "scripts"."can_view"("profiles"."uid"(), "id")));
 
 CREATE POLICY "SELECT for EVERYONE" ON "scripts"."bundles" FOR SELECT USING (true);
 
@@ -1713,8 +1703,6 @@ GRANT EXECUTE ON FUNCTION "scripts"."has_grant"("user_id" "uuid", "script_id" "u
 GRANT EXECUTE ON FUNCTION "scripts"."author_is_banned"("script_id" "uuid") TO "service_role";
 -- Called by tr_metadata_pre_update (as the caller), is_community and the policies
 GRANT EXECUTE ON FUNCTION "scripts"."author_is_community"("script_id" "uuid") TO "anon", "authenticated", "service_role";
-REVOKE ALL ON FUNCTION "scripts"."is_reviewable"("script_id" "uuid") FROM PUBLIC, "anon";
-GRANT EXECUTE ON FUNCTION "scripts"."is_reviewable"("script_id" "uuid") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."is_community"("s" "scripts"."scripts") TO "anon", "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."is_granted"("s" "scripts"."scripts") TO "anon", "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."author_banned"("s" "scripts"."scripts") TO "anon", "authenticated", "service_role";

@@ -4,7 +4,7 @@ This addendum applies on top of the Scripter terms of service to anyone who crea
 
 ## 1. Community scripts
 
-A script written by someone who is not a scripter is a **community script**. Community scripts are not reviewed, tested or endorsed by Volcren. They are free, and are visible only to their author, to testers and moderators, and to people the author gave a share code.
+A script written by someone who is not a scripter is a **community script**. Community scripts are not reviewed, tested or endorsed by Volcren. They are free, and are visible only to their author, to testers and moderators, and to people the author gave a share code. Testers, scripters and moderators can read the source code of every revision to check what it does; people with a share code can only run it.
 
 ## 2. Your responsibility as an author
 
