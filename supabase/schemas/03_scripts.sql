@@ -837,6 +837,27 @@ CREATE OR REPLACE FUNCTION "scripts"."can_view"("viewer_id" "uuid", "script_id" 
       ), false);
 $$;
 
+
+CREATE OR REPLACE FUNCTION "scripts"."can_read_code"("script_id" "uuid") RETURNS boolean
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    SET "row_security" TO 'off'
+    AS $$
+  SELECT COALESCE((
+    SELECT CASE
+      WHEN p.author = v.id OR v.role >= 'moderator'::profiles.roles THEN true
+      WHEN v.role < 'tester'::profiles.roles THEN false
+      WHEN v.role = 'scripter'::profiles.roles AND m.type = 'premium'::scripts.type THEN false
+      ELSE scripts.can_view(v.id, p.id)
+    END
+    FROM scripts.protected p
+    JOIN scripts.metadata m ON m.id = p.id
+    JOIN profiles.profiles v ON v.id = auth.uid()
+    WHERE p.id = script_id
+  ), false);
+$$;
+
+
 -- Author usernames for viewable scripts, the only way others see a name
 CREATE OR REPLACE FUNCTION "scripts"."get_authors"("script_ids" "uuid"[]) RETURNS TABLE ("script_id" "uuid", "username" "text")
     LANGUAGE "sql" STABLE SECURITY DEFINER
@@ -1026,17 +1047,6 @@ CREATE OR REPLACE FUNCTION "scripts"."can_upload"("object_name" "text") RETURNS 
 $$;
 
 -- Read check: the author of the script the object belongs to
-CREATE OR REPLACE FUNCTION "scripts"."is_object_author"("user_id" "uuid", "object_name" "text") RETURNS boolean
-    LANGUAGE "sql" STABLE
-    SET "search_path" TO ''
-    AS $$
-  SELECT CASE
-    WHEN split_part(object_name, '/', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-    THEN scripts.is_author(user_id, split_part(object_name, '/', 1)::uuid)
-    ELSE false
-  END;
-$$;
-
 -- Makes a pending revision live once every file exists; checks ban, terms and the community storage cap
 CREATE OR REPLACE FUNCTION "scripts"."publish_version"("script_id" "uuid", "revision" integer) RETURNS "void"
     LANGUAGE "plpgsql" SECURITY DEFINER
@@ -1529,8 +1539,7 @@ CREATE POLICY "SELECT for ALLOWED" ON "scripts"."protected" FOR SELECT USING ("s
 
 -- File lists are internal; regular users read only protected.revision
 CREATE POLICY "SELECT for AUTHOR" ON "scripts"."versions" FOR SELECT TO "authenticated"
-    USING ("scripts"."is_author"("profiles"."uid"(), "id") OR "profiles"."min_role"("profiles"."uid"(), 'moderator'::"profiles"."roles")
-           OR ("profiles"."min_role"("profiles"."uid"(), 'tester'::"profiles"."roles") AND "scripts"."can_view"("profiles"."uid"(), "id")));
+    USING ("scripts"."can_read_code"("id"));
 
 CREATE POLICY "SELECT for EVERYONE" ON "scripts"."bundles" FOR SELECT USING (true);
 
@@ -1652,7 +1661,6 @@ REVOKE ALL ON FUNCTION "scripts"."tr_scripts_record_url"() FROM PUBLIC, "anon", 
 REVOKE ALL ON FUNCTION "scripts"."tr_scripts_post_insert"() FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "scripts"."tr_metadata_pre_update"() FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "scripts"."tr_versions_pre_insert"() FROM PUBLIC, "anon", "authenticated";
-REVOKE ALL ON FUNCTION "scripts"."is_object_author"("user_id" "uuid", "object_name" "text") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "scripts"."can_upload"("object_name" "text") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "scripts"."publish_version"("script_id" "uuid", "revision" integer) FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "scripts"."discard_version"("script_id" "uuid", "revision" integer) FROM PUBLIC, "anon";
@@ -1661,7 +1669,6 @@ GRANT EXECUTE ON FUNCTION "scripts"."use_deploy_token"("p_script" "uuid", "p_tok
 GRANT EXECUTE ON FUNCTION "scripts"."publish_version"("script_id" "uuid", "revision" integer) TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."discard_version"("script_id" "uuid", "revision" integer) TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."can_upload"("object_name" "text") TO "authenticated", "service_role";
-GRANT EXECUTE ON FUNCTION "scripts"."is_object_author"("user_id" "uuid", "object_name" "text") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."get_revision"("script_id" "uuid") TO "anon", "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."safe_uuid"("value" "text") TO "anon", "authenticated", "service_role";
 -- Called by versions_files_check, so whoever inserts a revision needs it
@@ -1680,6 +1687,8 @@ REVOKE ALL ON FUNCTION "scripts"."can_access"("accesser_id" "uuid", "script_id" 
 GRANT EXECUTE ON FUNCTION "scripts"."can_access"("accesser_id" "uuid", "script_id" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."can_access"("script_id" "uuid") TO "anon", "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."can_view"("viewer_id" "uuid", "script_id" "uuid") TO "anon", "authenticated", "service_role";
+REVOKE ALL ON FUNCTION "scripts"."can_read_code"("script_id" "uuid") FROM PUBLIC, "anon";
+GRANT EXECUTE ON FUNCTION "scripts"."can_read_code"("script_id" "uuid") TO "authenticated", "service_role";
 REVOKE ALL ON FUNCTION "scripts"."get_authors"("script_ids" "uuid"[]) FROM PUBLIC, "anon", "authenticated";
 GRANT EXECUTE ON FUNCTION "scripts"."get_authors"("script_ids" "uuid"[]) TO "anon", "authenticated", "service_role";
 

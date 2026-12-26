@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(73);
+SELECT plan(81);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -283,6 +283,24 @@ SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts'
 SELECT is((SELECT count(*)::int FROM scripts.versions WHERE id = '20000000-0000-0000-0000-000000000002'), 1, 'and its revisions');
 SELECT pg_temp.act('00000000-0000-0000-0000-000000000004');
 SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts' AND name LIKE '20000000-0000-0000-0000-000000000002/%'), 0, 'a user reads none of it');
+SELECT pg_temp.act('00000000-0000-0000-0000-000000000005');
+SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts' AND name LIKE '20000000-0000-0000-0000-000000000002/%'), 1, 'a scripter reads their own premium script');
+SELECT pg_temp.act('00000000-0000-0000-0000-000000000003');
+SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts' AND name LIKE '20000000-0000-0000-0000-000000000002/%'), 1, 'a moderator reads it');
+RESET ROLE;
+UPDATE profiles.profiles SET role = 'scripter' WHERE id = '00000000-0000-0000-0000-000000000004';
+SET LOCAL ROLE authenticated;
+SELECT pg_temp.act('00000000-0000-0000-0000-000000000004');
+SELECT is((SELECT count(*)::int FROM scripts.scripts WHERE id = '20000000-0000-0000-0000-000000000002'), 1, 'another scripter sees the premium script');
+SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts' AND name LIKE '20000000-0000-0000-0000-000000000002/%'), 0, 'but not its files');
+SELECT is((SELECT count(*)::int FROM scripts.versions WHERE id = '20000000-0000-0000-0000-000000000002'), 0, 'nor its revisions');
+RESET ROLE;
+UPDATE scripts.metadata SET type = 'free', price = 0 WHERE id = '20000000-0000-0000-0000-000000000002';
+UPDATE profiles.profiles SET banned_at = NULL WHERE id = '00000000-0000-0000-0000-000000000001';
+SET LOCAL ROLE authenticated;
+SELECT is((SELECT count(*)::int FROM storage.objects WHERE bucket_id = 'scripts' AND name LIKE '20000000-0000-0000-0000-000000000002/%'), 1, 'another scripter reads a free official script');
+SELECT is((SELECT count(*)::int FROM scripts.versions WHERE id = '20000000-0000-0000-0000-000000000002'), 1, 'and its revisions');
+SELECT is((SELECT count(*)::int FROM scripts.versions WHERE id = '10000000-0000-0000-0000-000000000020'), 1, 'and a community script');
 RESET ROLE;
 
 SELECT * FROM finish();
