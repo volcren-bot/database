@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(4);
+SELECT plan(3);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -59,7 +59,6 @@ SET LOCAL ROLE authenticated;
 SELECT results_eq('SELECT script_id, users FROM stats.online_per_script() ORDER BY script_id',
   $$VALUES ('10000000-0000-0000-0000-000000000001'::uuid, 2::bigint), ('10000000-0000-0000-0000-000000000002'::uuid, 1::bigint)$$,
   'the author sees their hidden script too, counting a user with two sessions once');
-SELECT is(stats.online_count(), 2::bigint, 'online_count counts distinct users across scripts');
 RESET ROLE;
 
 SELECT * FROM finish();

@@ -40,7 +40,6 @@ CREATE TYPE "scripts"."category" AS ENUM (
 
 COMMENT ON TYPE "scripts"."category" IS 'Script categories';
 
--- Order matters: min_stage/max_stage compare with >=/<=
 CREATE TYPE "scripts"."stage" AS ENUM (
     'prototype',
     'alpha',
@@ -344,14 +343,6 @@ CREATE TABLE IF NOT EXISTS "scripts"."version_keys" (
 );
 
 
-CREATE TABLE IF NOT EXISTS "scripts"."bundles" (
-    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
-    "author" "uuid" DEFAULT "auth"."uid"() NOT NULL,
-    "name" "text" NOT NULL,
-    "scripts" "uuid"[] NOT NULL
-);
-
-
 -- The singleton row is inserted by a migration (declarative files cannot hold data).
 CREATE TABLE IF NOT EXISTS "scripts"."config" (
     "id" boolean DEFAULT true NOT NULL,
@@ -472,9 +463,6 @@ ALTER TABLE ONLY "scripts"."versions"
 ALTER TABLE ONLY "scripts"."versions"
     ADD CONSTRAINT "versions_injector_fkey" FOREIGN KEY ("injector") REFERENCES "scripts"."injectors"("version") ON DELETE RESTRICT;
 
-ALTER TABLE ONLY "scripts"."bundles"
-    ADD CONSTRAINT "bundles_pkey" PRIMARY KEY ("id");
-
 ALTER TABLE ONLY "scripts"."version_keys"
     ADD CONSTRAINT "version_keys_pkey" PRIMARY KEY ("id", "revision");
 
@@ -493,9 +481,6 @@ ALTER TABLE ONLY "scripts"."protected"
 
 ALTER TABLE ONLY "scripts"."versions"
     ADD CONSTRAINT "versions_id_fkey" FOREIGN KEY ("id") REFERENCES "scripts"."scripts"("id") ON UPDATE CASCADE ON DELETE CASCADE;
-
-ALTER TABLE ONLY "scripts"."bundles"
-    ADD CONSTRAINT "bundles_author_fkey" FOREIGN KEY ("author") REFERENCES "profiles"."profiles"("id") ON UPDATE CASCADE ON DELETE CASCADE;
 
 ALTER TABLE ONLY "scripts"."deploy_tokens"
     ADD CONSTRAINT "deploy_tokens_pkey" PRIMARY KEY ("id");
@@ -556,17 +541,7 @@ CREATE UNIQUE INDEX "versions_one_pending_idx" ON "scripts"."versions" USING "bt
 
 CREATE INDEX "idx_scripts_protected_author" ON "scripts"."protected" USING "btree" ("author");
 
-CREATE INDEX "idx_scripts_bundles_author" ON "scripts"."bundles" USING "btree" ("author");
-
 -- Helper functions
-
-CREATE OR REPLACE FUNCTION "scripts"."get_revision"("script_id" "uuid") RETURNS integer
-    LANGUAGE "sql" STABLE
-    SET "search_path" TO ''
-    AS $$
-  SELECT revision FROM scripts.protected WHERE id = script_id;
-$$;
-
 
 -- The uuid in text, or NULL if it isn't one. Lets policies cast a path segment without erroring.
 CREATE OR REPLACE FUNCTION "scripts"."safe_uuid"("value" "text") RETURNS "uuid"
@@ -586,40 +561,6 @@ CREATE OR REPLACE FUNCTION "scripts"."is_author"("user_id" "uuid", "script_id" "
   SELECT EXISTS (
     SELECT 1 FROM scripts.protected WHERE id = script_id AND author = user_id
   );
-$$;
-
-
-CREATE OR REPLACE FUNCTION "scripts"."is_premium"("script_id" "uuid") RETURNS boolean
-    LANGUAGE "sql" STABLE
-    SET "search_path" TO ''
-    AS $$
-  SELECT EXISTS (
-    SELECT 1 FROM scripts.metadata WHERE id = script_id AND type = 'premium'::scripts.type
-  );
-$$;
-
-
-CREATE OR REPLACE FUNCTION "scripts"."is_stage"("script_id" "uuid", "target_stage" "scripts"."stage") RETURNS boolean
-    LANGUAGE "sql" STABLE
-    SET "search_path" TO ''
-    AS $$
-  SELECT COALESCE((SELECT stage = target_stage FROM scripts.metadata WHERE id = script_id), false);
-$$;
-
-
-CREATE OR REPLACE FUNCTION "scripts"."max_stage"("script_id" "uuid", "target_stage" "scripts"."stage") RETURNS boolean
-    LANGUAGE "sql" STABLE
-    SET "search_path" TO ''
-    AS $$
-  SELECT COALESCE((SELECT stage <= target_stage FROM scripts.metadata WHERE id = script_id), false);
-$$;
-
-
-CREATE OR REPLACE FUNCTION "scripts"."min_stage"("script_id" "uuid", "target_stage" "scripts"."stage") RETURNS boolean
-    LANGUAGE "sql" STABLE
-    SET "search_path" TO ''
-    AS $$
-  SELECT COALESCE((SELECT stage >= target_stage FROM scripts.metadata WHERE id = script_id), false);
 $$;
 
 
@@ -704,7 +645,8 @@ CREATE OR REPLACE FUNCTION "scripts"."storage_used"("author_id" "uuid", "reserve
     SELECT COALESCE(sum((o.metadata ->> 'size')::bigint), 0) AS stored
     FROM storage.objects o
     WHERE o.bucket_id = 'scripts'
-      AND o.name LIKE v.id::text || '/' || lpad(v.revision::text, 9, '0') || '/%'
+      AND o.name COLLATE "C" >= v.id::text || '/' || lpad(v.revision::text, 9, '0') || '/'
+      AND o.name COLLATE "C" < v.id::text || '/' || lpad(v.revision::text, 9, '0') || '0'
   ) r
   CROSS JOIN LATERAL (SELECT COALESCE(sum(z), 0) AS declared FROM unnest(v.sizes) z) d
   WHERE p.author = author_id;
@@ -946,7 +888,6 @@ BEGIN
   INSERT INTO stats.limits_custom (id) VALUES (NEW.id);
   INSERT INTO stats.values (id) VALUES (NEW.id);
   INSERT INTO stats.values_custom (id) VALUES (NEW.id);
-  INSERT INTO stats.website (id) VALUES (NEW.id);
 
   SELECT p.role INTO v_role FROM profiles.profiles p WHERE p.id = auth.uid();
 
@@ -1529,7 +1470,6 @@ ALTER TABLE "scripts"."slugs" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "scripts"."metadata" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "scripts"."protected" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "scripts"."versions" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "scripts"."bundles" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "scripts"."deploy_tokens" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "scripts"."config" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "scripts"."share_codes" ENABLE ROW LEVEL SECURITY;
@@ -1548,8 +1488,6 @@ CREATE POLICY "SELECT for ALLOWED" ON "scripts"."protected" FOR SELECT USING ("s
 -- File lists are internal; regular users read only protected.revision
 CREATE POLICY "SELECT for AUTHOR" ON "scripts"."versions" FOR SELECT TO "authenticated"
     USING ("scripts"."can_read_code"("id"));
-
-CREATE POLICY "SELECT for EVERYONE" ON "scripts"."bundles" FOR SELECT USING (true);
 
 -- Anyone on the current terms creates scripts; limits are in tr_scripts_post_insert
 CREATE POLICY "INSERT for ALLOWED" ON "scripts"."scripts" FOR INSERT TO "authenticated"
@@ -1579,9 +1517,6 @@ CREATE POLICY "DELETE for HOLDER and AUTHOR" ON "scripts"."grants" FOR DELETE TO
 
 -- No policies on redeem_attempts: only redeem_share_code and the cleanup job touch it
 
-CREATE POLICY "INSERT for SCRIPTER" ON "scripts"."bundles" FOR INSERT TO "authenticated"
-    WITH CHECK ("author" = "profiles"."uid"() AND "profiles"."min_role"("profiles"."uid"(), 'scripter'::"profiles"."roles"));
-
 CREATE POLICY "UPDATE for AUTHOR" ON "scripts"."scripts" FOR UPDATE TO "authenticated"
     USING (("profiles"."min_role"("profiles"."uid"(), 'moderator'::"profiles"."roles") OR "scripts"."is_author"("profiles"."uid"(), "id")))
     WITH CHECK (("profiles"."min_role"("profiles"."uid"(), 'moderator'::"profiles"."roles") OR "scripts"."is_author"("profiles"."uid"(), "id")));
@@ -1592,10 +1527,6 @@ CREATE POLICY "UPDATE for AUTHOR" ON "scripts"."metadata" FOR UPDATE TO "authent
 
 CREATE POLICY "INSERT for AUTHOR" ON "scripts"."versions" FOR INSERT TO "authenticated"
     WITH CHECK (("profiles"."min_role"("profiles"."uid"(), 'moderator'::"profiles"."roles") OR "scripts"."is_author"("profiles"."uid"(), "id")) AND "profiles"."has_accepted_terms"("profiles"."uid"()));
-
-CREATE POLICY "UPDATE for AUTHOR" ON "scripts"."bundles" FOR UPDATE TO "authenticated"
-    USING (("author" = "profiles"."uid"() OR "profiles"."min_role"("profiles"."uid"(), 'moderator'::"profiles"."roles")))
-    WITH CHECK (("author" = "profiles"."uid"() OR "profiles"."min_role"("profiles"."uid"(), 'moderator'::"profiles"."roles")));
 
 -- Whoever may publish the script manages its deploy tokens
 CREATE POLICY "SELECT for AUTHOR" ON "scripts"."deploy_tokens" FOR SELECT TO "authenticated"
@@ -1613,19 +1544,17 @@ GRANT USAGE ON SCHEMA "scripts" TO "anon";
 GRANT USAGE ON SCHEMA "scripts" TO "authenticated";
 GRANT USAGE ON SCHEMA "scripts" TO "service_role";
 
-REVOKE ALL ON TABLE "scripts"."scripts", "scripts"."metadata", "scripts"."protected", "scripts"."versions", "scripts"."bundles" FROM "anon", "authenticated";
+REVOKE ALL ON TABLE "scripts"."scripts", "scripts"."metadata", "scripts"."protected", "scripts"."versions" FROM "anon", "authenticated";
 
 GRANT SELECT ON TABLE "scripts"."slugs" TO "anon", "authenticated";
 GRANT ALL ON TABLE "scripts"."slugs" TO "service_role";
-GRANT SELECT ON TABLE "scripts"."scripts", "scripts"."metadata", "scripts"."protected", "scripts"."versions", "scripts"."bundles" TO "anon", "authenticated";
+GRANT SELECT ON TABLE "scripts"."scripts", "scripts"."metadata", "scripts"."protected", "scripts"."versions" TO "anon", "authenticated";
 GRANT INSERT ("title", "description", "content") ON TABLE "scripts"."scripts" TO "authenticated";
 GRANT UPDATE ("title", "description", "content", "published") ON TABLE "scripts"."scripts" TO "authenticated";
 GRANT UPDATE ("type", "categories", "stage", "price") ON TABLE "scripts"."metadata" TO "authenticated";
 GRANT INSERT ("id", "files", "sizes", "entry", "manifest", "changelog") ON TABLE "scripts"."versions" TO "authenticated";
 GRANT DELETE ON TABLE "scripts"."scripts" TO "authenticated";
-GRANT INSERT ("name", "scripts") ON TABLE "scripts"."bundles" TO "authenticated";
-GRANT UPDATE ("name", "scripts") ON TABLE "scripts"."bundles" TO "authenticated";
-GRANT ALL ON TABLE "scripts"."scripts", "scripts"."metadata", "scripts"."protected", "scripts"."versions", "scripts"."bundles" TO "service_role";
+GRANT ALL ON TABLE "scripts"."scripts", "scripts"."metadata", "scripts"."protected", "scripts"."versions" TO "service_role";
 
 -- token_hash is write-only for clients; created_by comes from auth.uid()
 REVOKE ALL ON TABLE "scripts"."deploy_tokens" FROM "anon", "authenticated";
@@ -1677,7 +1606,6 @@ GRANT EXECUTE ON FUNCTION "scripts"."use_deploy_token"("p_script" "uuid", "p_tok
 GRANT EXECUTE ON FUNCTION "scripts"."publish_version"("script_id" "uuid", "revision" integer) TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."discard_version"("script_id" "uuid", "revision" integer) TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."can_upload"("object_name" "text") TO "authenticated", "service_role";
-GRANT EXECUTE ON FUNCTION "scripts"."get_revision"("script_id" "uuid") TO "anon", "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."safe_uuid"("value" "text") TO "anon", "authenticated", "service_role";
 -- Called by versions_files_check, so whoever inserts a revision needs it
 REVOKE ALL ON FUNCTION "scripts"."valid_files"("files" "text"[]) FROM PUBLIC, "anon";
@@ -1687,10 +1615,6 @@ GRANT EXECUTE ON FUNCTION "scripts"."valid_manifest"("manifest" "jsonb") TO "aut
 REVOKE ALL ON FUNCTION "scripts"."live_manifest"("script_id" "uuid") FROM PUBLIC, "anon";
 GRANT EXECUTE ON FUNCTION "scripts"."live_manifest"("script_id" "uuid") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."is_author"("user_id" "uuid", "script_id" "uuid") TO "anon", "authenticated", "service_role";
-GRANT EXECUTE ON FUNCTION "scripts"."is_premium"("script_id" "uuid") TO "anon", "authenticated", "service_role";
-GRANT EXECUTE ON FUNCTION "scripts"."is_stage"("script_id" "uuid", "target_stage" "scripts"."stage") TO "anon", "authenticated", "service_role";
-GRANT EXECUTE ON FUNCTION "scripts"."min_stage"("script_id" "uuid", "target_stage" "scripts"."stage") TO "anon", "authenticated", "service_role";
-GRANT EXECUTE ON FUNCTION "scripts"."max_stage"("script_id" "uuid", "target_stage" "scripts"."stage") TO "anon", "authenticated", "service_role";
 REVOKE ALL ON FUNCTION "scripts"."can_access"("accesser_id" "uuid", "script_id" "uuid") FROM PUBLIC, "anon", "authenticated";
 GRANT EXECUTE ON FUNCTION "scripts"."can_access"("accesser_id" "uuid", "script_id" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."can_access"("script_id" "uuid") TO "anon", "authenticated", "service_role";

@@ -127,14 +127,6 @@ CREATE OR REPLACE FUNCTION "profiles"."uid"() RETURNS "uuid"
 $$;
 
 
-CREATE OR REPLACE FUNCTION "profiles"."get_roles_enum"() RETURNS "text"[]
-    LANGUAGE "sql" STABLE
-    SET "search_path" TO ''
-    AS $$
-  SELECT enum_range(null::profiles.roles)::text[];
-$$;
-
-
 CREATE OR REPLACE FUNCTION "profiles"."is_role"("user_id" "uuid", "target_role" "profiles"."roles") RETURNS boolean
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
@@ -191,18 +183,6 @@ CREATE OR REPLACE FUNCTION "profiles"."get_provider_id"("user_id" "uuid", "provi
     )
   LIMIT 1;
 $$;
-
--- Used by the Discord bot (service_role only)
-CREATE OR REPLACE FUNCTION "profiles"."get_user_id"("provider" "text", "provider_id" "text") RETURNS "uuid"
-    LANGUAGE "sql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-  SELECT i.user_id
-  FROM auth.identities i
-  WHERE i.provider = get_user_id.provider AND i.provider_id = get_user_id.provider_id
-  LIMIT 1;
-$$;
-
 
 -- Sign-up pipeline; the first OAuth JWT and audit log can still hold the real email
 
@@ -630,7 +610,6 @@ REVOKE ALL ON FUNCTION "profiles"."require_discord"() FROM PUBLIC, "anon", "auth
 REVOKE ALL ON FUNCTION "profiles"."scrub_user_email"() FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "profiles"."scrub_identity_email"() FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "profiles"."refresh_avatar"() FROM PUBLIC, "anon", "authenticated";
-REVOKE ALL ON FUNCTION "profiles"."get_user_id"("provider" "text", "provider_id" "text") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "profiles"."get_provider_id"("user_id" "uuid", "provider" "text") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "profiles"."clean_username"("name" "text", "id" "uuid") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "profiles"."clean_avatar"("url" "text") FROM PUBLIC, "anon", "authenticated";
@@ -655,7 +634,6 @@ GRANT EXECUTE ON FUNCTION "profiles"."set_banned"("p_admin" "uuid", "p_user" "uu
 GRANT EXECUTE ON FUNCTION "profiles"."is_banned"("user_id" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "profiles"."clean_username"("name" "text", "id" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "profiles"."clean_avatar"("url" "text") TO "service_role";
-GRANT EXECUTE ON FUNCTION "profiles"."get_user_id"("provider" "text", "provider_id" "text") TO "service_role";
 GRANT EXECUTE ON FUNCTION "profiles"."get_provider_id"("user_id" "uuid", "provider" "text") TO "authenticated", "service_role";
 -- Authenticated-only: exposing these would let anyone look up a user's role by ID
 REVOKE ALL ON FUNCTION "profiles"."is_role"("user_id" "uuid", "target_role" "profiles"."roles") FROM PUBLIC, "anon";
@@ -663,5 +641,4 @@ REVOKE ALL ON FUNCTION "profiles"."min_role"("user_id" "uuid", "target_role" "pr
 GRANT EXECUTE ON FUNCTION "profiles"."is_role"("user_id" "uuid", "target_role" "profiles"."roles") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "profiles"."min_role"("user_id" "uuid", "target_role" "profiles"."roles") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "profiles"."uid"() TO "anon", "authenticated", "service_role";
-GRANT EXECUTE ON FUNCTION "profiles"."get_roles_enum"() TO "anon", "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "profiles"."is_role"("target_role" "profiles"."roles") TO "anon", "authenticated", "service_role";

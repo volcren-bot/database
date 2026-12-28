@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(84);
+SELECT plan(85);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -249,6 +249,14 @@ SELECT throws_ok($$SELECT scripts.publish_version('10000000-0000-0000-0000-00000
 RESET ROLE;
 SELECT is((SELECT status FROM scripts.versions WHERE id = '10000000-0000-0000-0000-000000000021'), 'pending'::scripts.version_status, 'the revision stays pending');
 SELECT is(scripts.storage_used('00000000-0000-0000-0000-000000000001'), 600::bigint, 'storage_used counts the real size of every stored file');
+SAVEPOINT stray_files;
+INSERT INTO storage.objects (bucket_id, name, metadata) VALUES
+  ('scripts', '10000000-0000-0000-0000-000000000020/000000001/sub/deep.luau', '{"size": 7}'),
+  ('scripts', '10000000-0000-0000-0000-000000000020/000000002/main.luau', '{"size": 1000}'),
+  ('scripts', '10000000-0000-0000-0000-000000000020/0000000010', '{"size": 1000}'),
+  ('imgs', '10000000-0000-0000-0000-000000000020/000000001/main.luau', '{"size": 1000}');
+SELECT is(scripts.storage_used('00000000-0000-0000-0000-000000000001'), 607::bigint, 'and only files inside the author''s revision folders');
+ROLLBACK TO SAVEPOINT stray_files;
 
 -- an official author is not capped, and needs no sizes
 SELECT pg_temp.act('00000000-0000-0000-0000-000000000005');

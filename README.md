@@ -10,9 +10,9 @@ The Supabase backend for [Volcren](https://volcren.com): Postgres schema, migrat
 | `profiles` | One profile per Discord user: username, avatar, role (`user` → `administrator`). No emails or provider IDs. |
 | `scripts`  | Scripts, their metadata (stage, type, price), and revisions whose files live in the `scripts` storage bucket. |
 | `payments` | Credit and earnings ledgers, cached balances, payments from providers, and per-minute usage sessions. |
-| `stats`    | Per-user and per-script stats, sanity limits, online counts, website download tracking. |
+| `stats`    | Per-user and per-script stats, sanity limits, online counts. |
 | `info`     | Versioned legal documents (privacy policy, user ToS, scripter ToS). |
-| `storage`  | RLS policies for the `scripts`, `imgs`, `assets` and `client` buckets. |
+| `storage`  | RLS policies for the `scripts` and `imgs` buckets; `assets` and `client` are written only by `service_role`, which bypasses RLS. |
 
 ### Key ideas
 

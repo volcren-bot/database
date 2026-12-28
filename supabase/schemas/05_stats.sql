@@ -148,18 +148,6 @@ CREATE TABLE IF NOT EXISTS "stats"."stats" (
 );
 
 
--- Needs a REFRESH MATERIALIZED VIEW from somewhere (cron/API), it is not refreshed automatically.
-CREATE MATERIALIZED VIEW "stats"."totals" AS
- SELECT COALESCE("subquery"."experience", (0)::bigint) AS "experience",
-    COALESCE("subquery"."gold", (0)::bigint) AS "gold",
-    COALESCE("stats"."get_level"(COALESCE("subquery"."experience", (0)::bigint)), 0) AS "levels",
-    COALESCE("subquery"."runtime", (0)::bigint) AS "runtime"
-   FROM ( SELECT ("sum"("stats"."experience"))::bigint AS "experience",
-            ("sum"("stats"."gold"))::bigint AS "gold",
-            ("sum"("stats"."runtime"))::bigint AS "runtime"
-           FROM "stats"."stats") "subquery";
-
-
 CREATE TABLE IF NOT EXISTS "stats"."values" (
     "id" "uuid" NOT NULL,
     "experience" bigint DEFAULT 0 NOT NULL,
@@ -172,21 +160,6 @@ CREATE TABLE IF NOT EXISTS "stats"."values" (
 CREATE TABLE IF NOT EXISTS "stats"."values_custom" (
     "id" "uuid" NOT NULL,
     "values" bigint[] DEFAULT '{}'::bigint[] NOT NULL
-);
-
-
-CREATE TABLE IF NOT EXISTS "stats"."website" (
-    "id" "uuid" NOT NULL,
-    "downloads" "uuid"[] DEFAULT '{}'::"uuid"[] NOT NULL,
-    "total" bigint GENERATED ALWAYS AS (COALESCE("array_length"("downloads", 1), 0)) STORED
-);
-
-
-CREATE TABLE IF NOT EXISTS "stats"."website_monthly" (
-    "id" "uuid" NOT NULL,
-    "date" timestamp with time zone DEFAULT ("now"() AT TIME ZONE 'utc'::"text") NOT NULL,
-    "downloads" "uuid"[] DEFAULT '{}'::"uuid"[] NOT NULL,
-    "total" bigint GENERATED ALWAYS AS (COALESCE("array_length"("downloads", 1), 0)) STORED
 );
 
 
@@ -341,19 +314,6 @@ CREATE OR REPLACE FUNCTION "stats"."can_manage"("script_id" "uuid") RETURNS bool
 $$;
 
 
--- Public online counts from open sessions (numbers only)
-
-CREATE OR REPLACE FUNCTION "stats"."online_count"() RETURNS bigint
-    LANGUAGE "sql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    SET "row_security" TO 'off'
-    AS $$
-  SELECT count(DISTINCT s.user_id)
-  FROM payments.sessions s
-  WHERE s.ended_at IS NULL
-    AND s.last_seen > now() - make_interval(mins => (SELECT c.session_timeout_minutes FROM payments.config c));
-$$;
-
 -- Online sessions per viewable script; MATERIALIZED keeps can_view to once per script
 CREATE OR REPLACE FUNCTION "stats"."online_per_script"() RETURNS TABLE ("script_id" "uuid", "users" bigint)
     LANGUAGE "sql" STABLE SECURITY DEFINER
@@ -404,12 +364,6 @@ ALTER TABLE ONLY "stats"."values"
 ALTER TABLE ONLY "stats"."values_custom"
     ADD CONSTRAINT "values_custom_pkey" PRIMARY KEY ("id");
 
-ALTER TABLE ONLY "stats"."website"
-    ADD CONSTRAINT "website_pkey" PRIMARY KEY ("id");
-
-ALTER TABLE ONLY "stats"."website_monthly"
-    ADD CONSTRAINT "website_monthly_pkey" PRIMARY KEY ("id", "date");
-
 ALTER TABLE ONLY "stats"."achievements"
     ADD CONSTRAINT "achievements_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "profiles"."profiles"("id") ON UPDATE CASCADE ON DELETE CASCADE;
 
@@ -434,12 +388,6 @@ ALTER TABLE ONLY "stats"."values"
 ALTER TABLE ONLY "stats"."values_custom"
     ADD CONSTRAINT "values_custom_id_fkey" FOREIGN KEY ("id") REFERENCES "scripts"."scripts"("id") ON UPDATE CASCADE ON DELETE CASCADE;
 
-ALTER TABLE ONLY "stats"."website"
-    ADD CONSTRAINT "website_id_fkey" FOREIGN KEY ("id") REFERENCES "scripts"."scripts"("id") ON UPDATE CASCADE ON DELETE CASCADE;
-
-ALTER TABLE ONLY "stats"."website_monthly"
-    ADD CONSTRAINT "website_monthly_id_fkey" FOREIGN KEY ("id") REFERENCES "scripts"."scripts"("id") ON UPDATE CASCADE ON DELETE CASCADE;
-
 -- RLS (service_role bypasses it, so there are no write policies for it)
 
 ALTER TABLE "stats"."config" ENABLE ROW LEVEL SECURITY;
@@ -450,9 +398,6 @@ ALTER TABLE "stats"."limits_custom" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "stats"."stats" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "stats"."values" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "stats"."values_custom" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "stats"."website" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "stats"."website_monthly" ENABLE ROW LEVEL SECURITY;
-
 CREATE POLICY "SELECT for OWNER and MODERATOR" ON "stats"."stats" FOR SELECT TO "authenticated" USING ((("id" = "profiles"."uid"()) OR "profiles"."min_role"("profiles"."uid"(), 'moderator'::"profiles"."roles")));
 
 CREATE POLICY "SELECT for OWNER" ON "stats"."limits" FOR SELECT TO "authenticated" USING ("stats"."can_manage"("id"));
@@ -463,10 +408,6 @@ CREATE POLICY "SELECT for OWNER" ON "stats"."values" FOR SELECT TO "authenticate
 
 CREATE POLICY "SELECT for OWNER" ON "stats"."values_custom" FOR SELECT TO "authenticated" USING ("stats"."can_manage"("id"));
 
-CREATE POLICY "SELECT for OWNER" ON "stats"."website" FOR SELECT TO "authenticated" USING (("scripts"."is_author"("profiles"."uid"(), "id") OR "profiles"."is_role"("profiles"."uid"(), 'administrator'::"profiles"."roles")));
-
-CREATE POLICY "SELECT for OWNER" ON "stats"."website_monthly" FOR SELECT TO "authenticated" USING (("scripts"."is_author"("profiles"."uid"(), "id") OR "profiles"."is_role"("profiles"."uid"(), 'administrator'::"profiles"."roles")));
-
 CREATE POLICY "UPDATE for OWNER" ON "stats"."limits" FOR UPDATE TO "authenticated" USING (("profiles"."min_role"("profiles"."uid"(), 'moderator'::"profiles"."roles") OR "scripts"."is_author"("profiles"."uid"(), "id"))) WITH CHECK (("profiles"."min_role"("profiles"."uid"(), 'moderator'::"profiles"."roles") OR "scripts"."is_author"("profiles"."uid"(), "id")));
 
 CREATE POLICY "UPDATE for OWNER" ON "stats"."limits_custom" FOR UPDATE TO "authenticated" USING (("profiles"."min_role"("profiles"."uid"(), 'moderator'::"profiles"."roles") OR "scripts"."is_author"("profiles"."uid"(), "id"))) WITH CHECK (("profiles"."min_role"("profiles"."uid"(), 'moderator'::"profiles"."roles") OR "scripts"."is_author"("profiles"."uid"(), "id")));
@@ -475,23 +416,22 @@ CREATE POLICY "UPDATE for OWNER" ON "stats"."limits_custom" FOR UPDATE TO "authe
 
 GRANT USAGE ON SCHEMA "stats" TO "anon", "authenticated", "service_role";
 
-REVOKE ALL ON TABLE "stats"."limits", "stats"."limits_custom", "stats"."stats", "stats"."totals", "stats"."values", "stats"."values_custom", "stats"."website", "stats"."website_monthly" FROM "anon", "authenticated";
+REVOKE ALL ON TABLE "stats"."limits", "stats"."limits_custom", "stats"."stats", "stats"."values", "stats"."values_custom" FROM "anon", "authenticated";
 
 REVOKE ALL ON TABLE "stats"."config", "stats"."achievement_levels", "stats"."achievements" FROM "anon", "authenticated";
 GRANT ALL ON TABLE "stats"."config", "stats"."achievement_levels", "stats"."achievements" TO "service_role";
 
 GRANT SELECT ON TABLE "stats"."stats" TO "authenticated";
-GRANT SELECT ON TABLE "stats"."limits", "stats"."limits_custom", "stats"."values", "stats"."values_custom", "stats"."website", "stats"."website_monthly" TO "authenticated";
+GRANT SELECT ON TABLE "stats"."limits", "stats"."limits_custom", "stats"."values", "stats"."values_custom" TO "authenticated";
 GRANT UPDATE ("xp_min", "xp_max", "gp_min", "gp_max") ON TABLE "stats"."limits" TO "authenticated";
 GRANT UPDATE ("trackers", "minima", "maxima") ON TABLE "stats"."limits_custom" TO "authenticated";
-GRANT ALL ON TABLE "stats"."limits", "stats"."limits_custom", "stats"."stats", "stats"."totals", "stats"."values", "stats"."values_custom", "stats"."website", "stats"."website_monthly" TO "service_role";
+GRANT ALL ON TABLE "stats"."limits", "stats"."limits_custom", "stats"."stats", "stats"."values", "stats"."values_custom" TO "service_role";
 
 REVOKE ALL ON FUNCTION "stats"."increment_script_stats"("script_id" "uuid", "add_experience" numeric, "add_gold" numeric, "add_runtime" numeric) FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "stats"."increment_user_stats"("user_id" "uuid", "add_experience" numeric, "add_gold" numeric, "add_runtime" numeric) FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "stats"."report_session"("p_session" "uuid", "p_experience" bigint, "p_gold" bigint, "p_minutes" numeric, "p_custom" bigint[]) FROM PUBLIC, "anon", "authenticated";
 
 GRANT EXECUTE ON FUNCTION "stats"."can_manage"("script_id" "uuid") TO "anon", "authenticated", "service_role";
-GRANT EXECUTE ON FUNCTION "stats"."online_count"() TO "anon", "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "stats"."online_per_script"() TO "anon", "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "stats"."get_level"("experience" bigint) TO "anon", "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "stats"."increment_script_stats"("script_id" "uuid", "add_experience" numeric, "add_gold" numeric, "add_runtime" numeric) TO "service_role";

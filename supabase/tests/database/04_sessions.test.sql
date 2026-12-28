@@ -56,7 +56,7 @@ INSERT INTO s SELECT 'a', * FROM payments.start_session('00000000-0000-0000-0000
 SELECT is((SELECT revision FROM s WHERE name = 'a'), 1, 'start_session returns the live revision');
 SELECT is((SELECT files FROM s WHERE name = 'a'), ARRAY['main.luau'], 'and its files');
 SELECT is((SELECT price FROM payments.sessions WHERE id = (SELECT id FROM s WHERE name = 'a')), 600::bigint, 'the session stores the price');
-SELECT is(stats.online_count(), 1::bigint, 'an open session counts as online');
+SELECT is((SELECT users FROM stats.online_per_script()), 1::bigint, 'an open session counts as online');
 SELECT throws_ok($$SELECT payments.start_session('00000000-0000-0000-0000-000000000004', '10000000-0000-0000-0000-000000000001')$$, '42501', 'script not accessible', 'a balance below one minute cannot start a session');
 
 -- a price change during a session does not change what that session pays
@@ -78,7 +78,7 @@ SELECT is((SELECT microcredits FROM payments.accounts WHERE user_id = '00000000-
 SELECT is((SELECT earnings FROM payments.accounts WHERE user_id = '00000000-0000-0000-0000-000000000001'), 96::bigint, 'the author gets 80% of it');
 SELECT is(payments.end_session((SELECT id FROM s WHERE name = 'a'), 'stopped'), 0::bigint, 'end_session is idempotent');
 SELECT is(payments.heartbeat_session((SELECT id FROM s WHERE name = 'a')), false, 'a heartbeat on an ended session says stop');
-SELECT is(stats.online_count(), 0::bigint, 'an ended session is not online');
+SELECT is_empty('SELECT * FROM stats.online_per_script()', 'an ended session is not online');
 
 -- 1 credit/minute with the 20% fee pays the author 4 credits per 5 minutes
 INSERT INTO s SELECT 'b', * FROM payments.start_session('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000003');
