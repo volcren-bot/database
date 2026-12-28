@@ -804,6 +804,14 @@ CREATE OR REPLACE FUNCTION "scripts"."can_access"("script_id" "uuid") RETURNS bo
 $$;
 
 
+CREATE OR REPLACE FUNCTION "scripts"."accessible"("accesser_id" "uuid", "script_ids" "uuid"[]) RETURNS SETOF "uuid"
+    LANGUAGE "sql" STABLE
+    SET "search_path" TO ''
+    AS $$
+  SELECT i.id FROM unnest(script_ids) AS i(id) WHERE scripts.can_access(accesser_id, i.id);
+$$;
+
+
 -- Who sees a script: moderator+, author, grantees, then tester+ (community) or stage/published (official)
 CREATE OR REPLACE FUNCTION "scripts"."can_view"("viewer_id" "uuid", "script_id" "uuid") RETURNS boolean
     LANGUAGE "sql" STABLE SECURITY DEFINER
@@ -1686,6 +1694,8 @@ GRANT EXECUTE ON FUNCTION "scripts"."max_stage"("script_id" "uuid", "target_stag
 REVOKE ALL ON FUNCTION "scripts"."can_access"("accesser_id" "uuid", "script_id" "uuid") FROM PUBLIC, "anon", "authenticated";
 GRANT EXECUTE ON FUNCTION "scripts"."can_access"("accesser_id" "uuid", "script_id" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."can_access"("script_id" "uuid") TO "anon", "authenticated", "service_role";
+REVOKE ALL ON FUNCTION "scripts"."accessible"("accesser_id" "uuid", "script_ids" "uuid"[]) FROM PUBLIC, "anon", "authenticated";
+GRANT EXECUTE ON FUNCTION "scripts"."accessible"("accesser_id" "uuid", "script_ids" "uuid"[]) TO "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."can_view"("viewer_id" "uuid", "script_id" "uuid") TO "anon", "authenticated", "service_role";
 REVOKE ALL ON FUNCTION "scripts"."can_read_code"("script_id" "uuid") FROM PUBLIC, "anon";
 GRANT EXECUTE ON FUNCTION "scripts"."can_read_code"("script_id" "uuid") TO "authenticated", "service_role";

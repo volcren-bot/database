@@ -704,6 +704,34 @@ BEGIN
 END;
 $$;
 
+
+CREATE OR REPLACE FUNCTION "payments"."heartbeat_user_session"("p_user" "uuid", "p_session" "uuid") RETURNS TABLE ("alive" boolean, "end_reason" "payments"."session_end", "microcredits" bigint, "charged_until" timestamp with time zone, "rank" integer, "fee" bigint, "fee_charged" bigint)
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_alive boolean;
+  v_rank integer;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM payments.sessions s WHERE s.id = p_session AND s.user_id = p_user) THEN
+    RETURN;
+  END IF;
+
+  v_alive := payments.heartbeat_session(p_session);
+
+  IF v_alive THEN
+    v_rank := payments.session_rank(p_session);
+  END IF;
+
+  RETURN QUERY
+  SELECT v_alive, s.end_reason, COALESCE(a.microcredits, 0), s.charged_until, v_rank,
+         CASE WHEN v_alive THEN payments.session_fee(p_user, v_rank) END, s.fee_charged
+  FROM payments.sessions s
+  LEFT JOIN payments.accounts a ON a.user_id = s.user_id
+  WHERE s.id = p_session;
+END;
+$$;
+
 -- Ends and charges all of a user's running sessions; returns how many
 CREATE OR REPLACE FUNCTION "payments"."end_user_sessions"("p_user" "uuid") RETURNS integer
     LANGUAGE "plpgsql" SECURITY DEFINER
@@ -1283,6 +1311,7 @@ REVOKE ALL ON FUNCTION "payments"."charge_session"("uuid", integer) FROM PUBLIC,
 REVOKE ALL ON FUNCTION "payments"."start_session"("uuid", "uuid") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "payments"."end_session"("uuid", "payments"."session_end") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "payments"."heartbeat_session"("uuid") FROM PUBLIC, "anon", "authenticated";
+REVOKE ALL ON FUNCTION "payments"."heartbeat_user_session"("uuid", "uuid") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "payments"."end_stale_sessions"() FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "payments"."end_user_sessions"("uuid") FROM PUBLIC, "anon", "authenticated";
 REVOKE ALL ON FUNCTION "payments"."start_agent_session"("uuid") FROM PUBLIC, "anon", "authenticated";
@@ -1306,6 +1335,7 @@ GRANT EXECUTE ON FUNCTION "payments"."average_price"() TO "authenticated", "serv
 GRANT EXECUTE ON FUNCTION "payments"."start_session"("uuid", "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "payments"."end_session"("uuid", "payments"."session_end") TO "service_role";
 GRANT EXECUTE ON FUNCTION "payments"."heartbeat_session"("uuid") TO "service_role";
+GRANT EXECUTE ON FUNCTION "payments"."heartbeat_user_session"("uuid", "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "payments"."end_stale_sessions"() TO "service_role";
 GRANT EXECUTE ON FUNCTION "payments"."start_agent_session"("uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "payments"."heartbeat_agent_session"("uuid", "uuid", integer) TO "service_role";

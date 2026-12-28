@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(81);
+SELECT plan(84);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -199,6 +199,10 @@ UPDATE scripts.scripts SET published = false WHERE id = '10000000-0000-0000-0000
 SELECT ok(scripts.can_access('00000000-0000-0000-0000-000000000006', '10000000-0000-0000-0000-000000000010'), 'a grantee runs a community script whatever its stage and published state');
 SELECT ok(scripts.can_access('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000010'), 'so does a tester');
 SELECT ok(NOT scripts.can_access('00000000-0000-0000-0000-000000000004', '10000000-0000-0000-0000-000000000010'), 'a user does not');
+SELECT set_eq($$SELECT u.id, a AS script FROM profiles.profiles u, scripts.accessible(u.id, ARRAY(SELECT s.id FROM scripts.scripts s) || gen_random_uuid()) a$$,
+  $$SELECT u.id, s.id AS script FROM profiles.profiles u, scripts.scripts s WHERE scripts.can_access(u.id, s.id)$$, 'accessible returns exactly the scripts can_access allows, for every account');
+SELECT is_empty($$SELECT scripts.accessible('00000000-0000-0000-0000-000000000002', '{}')$$, 'and nothing for no scripts');
+SELECT ok(NOT has_function_privilege('authenticated', 'scripts.accessible(uuid, uuid[])', 'EXECUTE') AND NOT has_function_privilege('anon', 'scripts.accessible(uuid, uuid[])', 'EXECUTE') AND has_function_privilege('service_role', 'scripts.accessible(uuid, uuid[])', 'EXECUTE'), 'only service_role can call accessible');
 
 -- the community storage cap
 UPDATE profiles.profiles SET role = 'user' WHERE id = '00000000-0000-0000-0000-000000000001';

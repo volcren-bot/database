@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(47);
+SELECT plan(54);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -189,6 +189,26 @@ SELECT results_eq($$SELECT rank, fee, required FROM payments.session_quote('0000
 SET LOCAL ROLE authenticated;
 SELECT throws_ok($$SELECT payments.session_quote('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001')$$, '42501', NULL, 'clients cannot quote sessions');
 SELECT throws_ok($$SELECT payments.session_rank('00000000-0000-0000-0000-000000000002')$$, '42501', NULL, 'nor read ranks');
+RESET ROLE;
+
+UPDATE payments.config SET extra_session_fee = 30000;
+SELECT pg_temp.signup('00000000-0000-0000-0000-000000000007', 'beater');
+SELECT payments.post_credits('00000000-0000-0000-0000-000000000007', 'adjustment', 5000);
+INSERT INTO s SELECT 'u1', session_id, rank, fee FROM payments.start_session('00000000-0000-0000-0000-000000000007', '10000000-0000-0000-0000-000000000001');
+SELECT pg_temp.older((SELECT id FROM s WHERE name = 'u1'), interval '2 seconds');
+INSERT INTO s SELECT 'u2', session_id, rank, fee FROM payments.start_session('00000000-0000-0000-0000-000000000007', '10000000-0000-0000-0000-000000000001');
+SELECT pg_temp.age((SELECT id FROM s WHERE name = 'u2'), interval '2 minutes');
+SELECT is_empty($$SELECT * FROM payments.heartbeat_user_session('00000000-0000-0000-0000-000000000002', (SELECT id FROM s WHERE name = 'u2'))$$, 'heartbeat_user_session returns nothing for someone else''s session');
+SELECT is(pg_temp.credits('00000000-0000-0000-0000-000000000007'), 5000::bigint, 'and charges nothing');
+SELECT results_eq($$SELECT alive, end_reason, microcredits, rank, fee, fee_charged FROM payments.heartbeat_user_session('00000000-0000-0000-0000-000000000007', (SELECT id FROM s WHERE name = 'u2'))$$,
+  $$VALUES (true, NULL::payments.session_end, 4979::bigint, 1, 30000::bigint, 1::bigint)$$, 'the owner''s heartbeat charges and returns the balance, rank and fees after the charge');
+SELECT is((SELECT charged_until FROM payments.heartbeat_user_session('00000000-0000-0000-0000-000000000007', (SELECT id FROM s WHERE name = 'u2'))), (SELECT charged_until FROM payments.sessions WHERE id = (SELECT id FROM s WHERE name = 'u2')), 'and what the session is charged until');
+SELECT payments.end_session(id, 'stopped') FROM s WHERE name IN ('u1', 'u2');
+SELECT results_eq($$SELECT alive, end_reason, rank, fee FROM payments.heartbeat_user_session('00000000-0000-0000-0000-000000000007', (SELECT id FROM s WHERE name = 'u2'))$$,
+  $$VALUES (false, 'stopped'::payments.session_end, NULL::integer, NULL::bigint)$$, 'an ended session returns why it ended and no rank or fee');
+SELECT ok(NOT has_function_privilege('authenticated', 'payments.heartbeat_user_session(uuid, uuid)', 'EXECUTE') AND NOT has_function_privilege('anon', 'payments.heartbeat_user_session(uuid, uuid)', 'EXECUTE'), 'clients cannot call heartbeat_user_session');
+SET LOCAL ROLE service_role;
+SELECT lives_ok($$SELECT * FROM payments.heartbeat_user_session('00000000-0000-0000-0000-000000000007', gen_random_uuid())$$, 'service_role can');
 RESET ROLE;
 
 SELECT * FROM finish();
