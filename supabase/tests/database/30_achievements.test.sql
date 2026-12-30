@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(43);
+SELECT plan(46);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_discord text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -76,6 +76,19 @@ INSERT INTO payments.sessions (id, user_id, script_id, author_id, revision, pric
   ('30000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001', 1, 0, now(), 'stopped');
 
 SELECT set_config('request.jwt.claims', '{"role":"service_role"}', true);
+SET LOCAL ROLE service_role;
+
+SELECT throws_ok($$SELECT pg_temp.level('30000000-0000-0000-0000-000000000001', 'Mining', 85)$$, '23514', 'Scripts before beta aren''t announced',
+  'a prototype is never announced');
+RESET ROLE;
+UPDATE scripts.metadata SET stage = 'alpha' WHERE id = '10000000-0000-0000-0000-000000000001';
+SET LOCAL ROLE service_role;
+SELECT throws_ok($$SELECT pg_temp.level('30000000-0000-0000-0000-000000000001', 'Mining', 85)$$, '23514', 'Scripts before beta aren''t announced',
+  'nor is a level in an alpha script');
+SELECT throws_ok($$SELECT pg_temp.drop('30000000-0000-0000-0000-000000000001', 12922, 1, 1)$$, '23514', 'Scripts before beta aren''t announced',
+  'nor a drop, even a unique');
+RESET ROLE;
+UPDATE scripts.metadata SET stage = 'beta' WHERE id IN ('10000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002');
 SET LOCAL ROLE service_role;
 
 SELECT is(pg_temp.level('30000000-0000-0000-0000-000000000001', 'Mining', 85), '(222,111,author,Miner,miner)',

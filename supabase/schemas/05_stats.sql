@@ -241,6 +241,10 @@ BEGIN
     RAISE EXCEPTION 'The account is banned' USING errcode = '42501';
   END IF;
 
+  IF EXISTS (SELECT 1 FROM scripts.metadata m WHERE m.id = v_session.script_id AND m.stage < 'beta'::scripts.stage) THEN
+    RAISE EXCEPTION 'Scripts before beta aren''t announced' USING errcode = '23514';
+  END IF;
+
   SELECT v.manifest -> 'announcements' INTO v_announcements FROM scripts.versions v
   WHERE v.id = v_session.script_id AND v.revision = v_session.revision;
   IF v_announcements IS NULL OR jsonb_typeof(v_announcements) <> 'object' THEN
