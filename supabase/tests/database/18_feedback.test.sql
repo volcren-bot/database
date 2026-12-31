@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(115);
+SELECT plan(121);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -273,6 +273,8 @@ UPDATE feedback.reports SET target = 'client' WHERE id = (SELECT id FROM r WHERE
 SELECT is((SELECT target::text FROM feedback.reports WHERE id = (SELECT id FROM r WHERE name = 'moved')), 'script', 'the reporter cannot move their report');
 SELECT pg_temp.act('00000000-0000-0000-0000-000000000002');
 SELECT is((SELECT count(*) FROM feedback.list_reports()), 2::bigint, 'a tester sees every report, with no script of theirs or assignment');
+SELECT is((SELECT count(*) FROM feedback.list_reports(p_involved => true)), 0::bigint, 'none of which involve them');
+SELECT is((SELECT count(*) FROM feedback.list_reports(p_involved => false)), 2::bigint, 'and list_reports can ask for only those');
 SELECT lives_ok($$UPDATE feedback.reports SET target = 'client' WHERE id = (SELECT id FROM r WHERE name = 'moved')$$, 'a tester moves a script report to the client');
 SELECT throws_ok($$UPDATE feedback.reports SET target = 'script' WHERE id = (SELECT id FROM r WHERE name = 'injection')$$, '23514', NULL, 'but a report without a script cannot become a script report');
 SELECT lives_ok($$UPDATE feedback.reports SET kind = 'feature' WHERE id = (SELECT id FROM r WHERE name = 'injection')$$, 'and can make a bug a feature request');
@@ -280,8 +282,14 @@ SELECT pg_temp.act('00000000-0000-0000-0000-000000000001');
 SELECT is((SELECT target::text FROM feedback.list_reports() WHERE id = (SELECT id FROM r WHERE name = 'moved')), 'client', 'the script''s author still sees the moved report');
 SELECT throws_ok($$UPDATE feedback.reports SET status = 'resolved' WHERE id = (SELECT id FROM r WHERE name = 'moved')$$, '42501', 'only the assignee, the script''s author or a moderator can change the status', 'but can no longer change its status');
 SELECT throws_ok($$UPDATE feedback.reports SET assigned_to = '00000000-0000-0000-0000-000000000002' WHERE id = (SELECT id FROM r WHERE name = 'moved')$$, '42501', 'only the author or a moderator can assign a report', 'nor assign it');
+SELECT is((SELECT count(*) FROM feedback.list_reports(p_involved => true)), 1::bigint, 'though it still involves them');
 SELECT pg_temp.act('00000000-0000-0000-0000-000000000003');
 SELECT lives_ok($$UPDATE feedback.reports SET status = 'in_progress', assigned_to = '00000000-0000-0000-0000-000000000002' WHERE id = (SELECT id FROM r WHERE name = 'moved')$$, 'a moderator manages a client report');
+SELECT pg_temp.act('00000000-0000-0000-0000-000000000002');
+SELECT results_eq($$SELECT id FROM feedback.list_reports(p_involved => true)$$, $$SELECT id FROM r WHERE name = 'moved'$$, 'a report involves its assignee');
+SELECT pg_temp.act('00000000-0000-0000-0000-000000000004');
+SELECT ok((SELECT count(*) > 0 AND count(*) = (SELECT count(*) FROM feedback.reports) FROM feedback.list_reports(p_involved => true)), 'and its reporter');
+SELECT is((SELECT count(*) FROM feedback.list_reports(p_involved => false)), 0::bigint, 'who sees no report that does not involve them');
 SELECT pg_temp.service();
 
 -- attachments expire

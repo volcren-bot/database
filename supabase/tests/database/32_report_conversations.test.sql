@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(50);
+SELECT plan(53);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -161,6 +161,19 @@ SET LOCAL ROLE authenticated;
 UPDATE feedback.reports SET target = 'script' WHERE id = (SELECT id FROM r WHERE name = 'run');
 SELECT pg_temp.service();
 SELECT is(pg_temp.unread('run'), ARRAY['author'], 'and moving it back makes it new to the author');
+
+INSERT INTO feedback.report_unread
+  SELECT '00000000-0000-0000-0000-000000000006', id, CASE name WHEN 'run' THEN 5 WHEN 'client' THEN 7 ELSE 0 END FROM r;
+SELECT pg_temp.act('00000000-0000-0000-0000-000000000006');
+SET LOCAL ROLE authenticated;
+SELECT feedback.read_reports(ARRAY(SELECT id FROM r WHERE name IN ('run', 'client')), 6);
+SELECT results_eq($$SELECT r.name FROM feedback.report_unread n JOIN r ON r.id = n.report_id ORDER BY r.name$$,
+  $$VALUES ('client'), ('own')$$, 'read_reports clears the given reports up to the message shown');
+SELECT pg_temp.service();
+SELECT is(pg_temp.unread('run'), ARRAY['author'], 'and only the caller''s marks');
+SET LOCAL ROLE anon;
+SELECT throws_ok($$SELECT feedback.read_reports('{}', 0)$$, '42501', NULL, 'anonymous visitors cannot mark reports read');
+SELECT pg_temp.service();
 
 DELETE FROM feedback.report_unread;
 SELECT pg_temp.act('00000000-0000-0000-0000-000000000004');

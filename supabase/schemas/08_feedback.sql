@@ -339,8 +339,7 @@ $$;
 
 -- Functions for the webapp (authenticated)
 
--- Whether the caller may read the report: reporter, author of its script (even once moved off the script), assignee or tester+
-CREATE OR REPLACE FUNCTION "feedback"."can_view_report"("r" "feedback"."reports") RETURNS boolean
+CREATE OR REPLACE FUNCTION "feedback"."is_involved"("r" "feedback"."reports") RETURNS boolean
     LANGUAGE "sql" STABLE
     SET "search_path" TO ''
     AS $$
@@ -348,8 +347,15 @@ CREATE OR REPLACE FUNCTION "feedback"."can_view_report"("r" "feedback"."reports"
     r.user_id = auth.uid()
     OR r.assigned_to IS NOT DISTINCT FROM auth.uid()
     OR scripts.is_author(auth.uid(), r.script_id)
-    OR profiles.min_role(auth.uid(), 'tester'::profiles.roles)
   );
+$$;
+
+-- Whether the caller may read the report: reporter, author of its script (even once moved off the script), assignee or tester+
+CREATE OR REPLACE FUNCTION "feedback"."can_view_report"("r" "feedback"."reports") RETURNS boolean
+    LANGUAGE "sql" STABLE
+    SET "search_path" TO ''
+    AS $$
+  SELECT feedback.is_involved(r) OR profiles.min_role(auth.uid(), 'tester'::profiles.roles);
 $$;
 
 -- Whether the caller may change the report's status: assignee, author of a script report or moderator+
@@ -556,8 +562,8 @@ CREATE OR REPLACE FUNCTION "feedback"."script_scores"() RETURNS TABLE ("script_i
   GROUP BY s.id, s.title, s.url;
 $$;
 
--- The reports the caller may see, filtered by any of script, kind, target, status, id and unread, newest first and without attachments, with the reporter's and assignee's usernames and the caller's report_unread.message_id
-CREATE OR REPLACE FUNCTION "feedback"."list_reports"("p_script" "uuid" DEFAULT NULL::"uuid", "p_kind" "feedback"."report_kind" DEFAULT NULL::"feedback"."report_kind", "p_targets" "feedback"."report_target"[] DEFAULT NULL::"feedback"."report_target"[], "p_statuses" "feedback"."report_status"[] DEFAULT NULL::"feedback"."report_status"[], "p_search" "text" DEFAULT NULL::"text", "p_id" "uuid" DEFAULT NULL::"uuid", "p_unread" boolean DEFAULT false) RETURNS TABLE ("id" "uuid", "kind" "feedback"."report_kind", "target" "feedback"."report_target", "script_id" "uuid", "script_title" "text", "script_url" "text", "user_id" "uuid", "username" "text", "session_id" "uuid", "revision" integer, "description" "text", "has_log" boolean, "has_agent_log" boolean, "has_snapshot" boolean, "has_diagnostics" boolean, "has_settings" boolean, "status" "feedback"."report_status", "assigned_to" "uuid", "assignee" "text", "status_by" "text", "created_at" timestamp with time zone, "updated_at" timestamp with time zone, "unread_message" bigint)
+-- The reports the caller may see, filtered by any of script, kind, target, status, id, unread and whether they involve the caller, newest first and without attachments, with the reporter's and assignee's usernames and the caller's report_unread.message_id
+CREATE OR REPLACE FUNCTION "feedback"."list_reports"("p_script" "uuid" DEFAULT NULL::"uuid", "p_kind" "feedback"."report_kind" DEFAULT NULL::"feedback"."report_kind", "p_targets" "feedback"."report_target"[] DEFAULT NULL::"feedback"."report_target"[], "p_statuses" "feedback"."report_status"[] DEFAULT NULL::"feedback"."report_status"[], "p_search" "text" DEFAULT NULL::"text", "p_id" "uuid" DEFAULT NULL::"uuid", "p_unread" boolean DEFAULT false, "p_involved" boolean DEFAULT NULL::boolean) RETURNS TABLE ("id" "uuid", "kind" "feedback"."report_kind", "target" "feedback"."report_target", "script_id" "uuid", "script_title" "text", "script_url" "text", "user_id" "uuid", "username" "text", "session_id" "uuid", "revision" integer, "description" "text", "has_log" boolean, "has_agent_log" boolean, "has_snapshot" boolean, "has_diagnostics" boolean, "has_settings" boolean, "status" "feedback"."report_status", "assigned_to" "uuid", "assignee" "text", "status_by" "text", "created_at" timestamp with time zone, "updated_at" timestamp with time zone, "unread_message" bigint)
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     SET "row_security" TO 'off'
@@ -586,9 +592,18 @@ CREATE OR REPLACE FUNCTION "feedback"."list_reports"("p_script" "uuid" DEFAULT N
       ILIKE '%' || replace(replace(replace(p_search, '\', '\\'), '%', '\%'), '_', '\_') || '%')
     AND (p_id IS NULL OR r.id = p_id)
     AND (NOT p_unread OR n.message_id IS NOT NULL)
+    AND (p_involved IS NULL OR feedback.is_involved(r) = p_involved)
     AND feedback.can_view_report(r)
   ORDER BY r.created_at DESC
   LIMIT 200;
+$$;
+
+CREATE OR REPLACE FUNCTION "feedback"."read_reports"("p_reports" "uuid"[], "p_up_to" bigint) RETURNS "void"
+    LANGUAGE "sql"
+    SET "search_path" TO ''
+    AS $$
+  DELETE FROM feedback.report_unread n
+  WHERE n.user_id = auth.uid() AND n.report_id = ANY (p_reports) AND n.message_id <= p_up_to;
 $$;
 
 -- The testers a report can be assigned to, for script authors and moderator+
@@ -690,20 +705,24 @@ GRANT EXECUTE ON FUNCTION "feedback"."file_report"("p_user" "uuid", "p_kind" "fe
 GRANT EXECUTE ON FUNCTION "feedback"."clear_old_attachments"() TO "service_role";
 
 -- Called by the policies (TO authenticated)
+REVOKE ALL ON FUNCTION "feedback"."is_involved"("r" "feedback"."reports") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."can_view_report"("r" "feedback"."reports") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."can_manage_report"("r" "feedback"."reports") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."score_summary"("p_script" "uuid") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."script_scores"() FROM PUBLIC, "anon", "authenticated";
-REVOKE ALL ON FUNCTION "feedback"."list_reports"("p_script" "uuid", "p_kind" "feedback"."report_kind", "p_targets" "feedback"."report_target"[], "p_statuses" "feedback"."report_status"[], "p_search" "text", "p_id" "uuid", "p_unread" boolean) FROM PUBLIC, "anon";
+REVOKE ALL ON FUNCTION "feedback"."list_reports"("p_script" "uuid", "p_kind" "feedback"."report_kind", "p_targets" "feedback"."report_target"[], "p_statuses" "feedback"."report_status"[], "p_search" "text", "p_id" "uuid", "p_unread" boolean, "p_involved" boolean) FROM PUBLIC, "anon";
+REVOKE ALL ON FUNCTION "feedback"."read_reports"("p_reports" "uuid"[], "p_up_to" bigint) FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."post_message"("p_report" "uuid", "p_body" "text") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."list_messages"("p_report" "uuid") FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."list_testers"() FROM PUBLIC, "anon";
 REVOKE ALL ON FUNCTION "feedback"."submit_report"("p_kind" "feedback"."report_kind", "p_target" "feedback"."report_target", "p_description" "text", "p_script" "uuid") FROM PUBLIC, "anon";
+GRANT EXECUTE ON FUNCTION "feedback"."is_involved"("r" "feedback"."reports") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."can_view_report"("r" "feedback"."reports") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."can_manage_report"("r" "feedback"."reports") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."score_summary"("p_script" "uuid") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."script_scores"() TO "service_role";
-GRANT EXECUTE ON FUNCTION "feedback"."list_reports"("p_script" "uuid", "p_kind" "feedback"."report_kind", "p_targets" "feedback"."report_target"[], "p_statuses" "feedback"."report_status"[], "p_search" "text", "p_id" "uuid", "p_unread" boolean) TO "authenticated", "service_role";
+GRANT EXECUTE ON FUNCTION "feedback"."list_reports"("p_script" "uuid", "p_kind" "feedback"."report_kind", "p_targets" "feedback"."report_target"[], "p_statuses" "feedback"."report_status"[], "p_search" "text", "p_id" "uuid", "p_unread" boolean, "p_involved" boolean) TO "authenticated", "service_role";
+GRANT EXECUTE ON FUNCTION "feedback"."read_reports"("p_reports" "uuid"[], "p_up_to" bigint) TO "authenticated";
 GRANT EXECUTE ON FUNCTION "feedback"."post_message"("p_report" "uuid", "p_body" "text") TO "authenticated";
 GRANT EXECUTE ON FUNCTION "feedback"."list_messages"("p_report" "uuid") TO "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "feedback"."list_testers"() TO "authenticated", "service_role";
