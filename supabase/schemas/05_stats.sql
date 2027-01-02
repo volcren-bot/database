@@ -317,25 +317,6 @@ CREATE OR REPLACE FUNCTION "stats"."can_manage"("script_id" "uuid") RETURNS bool
   SELECT scripts.is_author(profiles.uid(), script_id) OR profiles.min_role(profiles.uid(), 'moderator'::profiles.roles);
 $$;
 
-
--- Online sessions per viewable script; MATERIALIZED keeps can_view to once per script
-CREATE OR REPLACE FUNCTION "stats"."online_per_script"() RETURNS TABLE ("script_id" "uuid", "users" bigint)
-    LANGUAGE "sql" STABLE SECURITY DEFINER
-    SET "search_path" TO ''
-    SET "row_security" TO 'off'
-    AS $$
-  WITH online AS MATERIALIZED (
-    SELECT s.script_id, count(DISTINCT s.user_id) AS users
-    FROM payments.sessions s
-    WHERE s.ended_at IS NULL
-      AND s.last_seen > now() - make_interval(mins => (SELECT c.session_timeout_minutes FROM payments.config c))
-    GROUP BY s.script_id
-  )
-  SELECT o.script_id, o.users
-  FROM online o
-  WHERE scripts.can_view(profiles.uid(), o.script_id);
-$$;
-
 -- Keys
 
 ALTER TABLE ONLY "stats"."config"
@@ -436,7 +417,6 @@ REVOKE ALL ON FUNCTION "stats"."increment_user_stats"("user_id" "uuid", "add_exp
 REVOKE ALL ON FUNCTION "stats"."report_session"("p_session" "uuid", "p_experience" bigint, "p_gold" bigint, "p_minutes" numeric, "p_custom" bigint[]) FROM PUBLIC, "anon", "authenticated";
 
 GRANT EXECUTE ON FUNCTION "stats"."can_manage"("script_id" "uuid") TO "anon", "authenticated", "service_role";
-GRANT EXECUTE ON FUNCTION "stats"."online_per_script"() TO "anon", "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "stats"."get_level"("experience" bigint) TO "anon", "authenticated", "service_role";
 GRANT EXECUTE ON FUNCTION "stats"."increment_script_stats"("script_id" "uuid", "add_experience" numeric, "add_gold" numeric, "add_runtime" numeric) TO "service_role";
 GRANT EXECUTE ON FUNCTION "stats"."increment_user_stats"("user_id" "uuid", "add_experience" numeric, "add_gold" numeric, "add_runtime" numeric) TO "service_role";

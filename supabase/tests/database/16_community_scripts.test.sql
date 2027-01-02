@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(85);
+SELECT plan(87);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -199,10 +199,21 @@ UPDATE scripts.scripts SET published = false WHERE id = '10000000-0000-0000-0000
 SELECT ok(scripts.can_access('00000000-0000-0000-0000-000000000006', '10000000-0000-0000-0000-000000000010'), 'a grantee runs a community script whatever its stage and published state');
 SELECT ok(scripts.can_access('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000010'), 'so does a tester');
 SELECT ok(NOT scripts.can_access('00000000-0000-0000-0000-000000000004', '10000000-0000-0000-0000-000000000010'), 'a user does not');
-SELECT set_eq($$SELECT u.id, a AS script FROM profiles.profiles u, scripts.accessible(u.id, ARRAY(SELECT s.id FROM scripts.scripts s) || gen_random_uuid()) a$$,
-  $$SELECT u.id, s.id AS script FROM profiles.profiles u, scripts.scripts s WHERE scripts.can_access(u.id, s.id)$$, 'accessible returns exactly the scripts can_access allows, for every account');
-SELECT is_empty($$SELECT scripts.accessible('00000000-0000-0000-0000-000000000002', '{}')$$, 'and nothing for no scripts');
-SELECT ok(NOT has_function_privilege('authenticated', 'scripts.accessible(uuid, uuid[])', 'EXECUTE') AND NOT has_function_privilege('anon', 'scripts.accessible(uuid, uuid[])', 'EXECUTE') AND has_function_privilege('service_role', 'scripts.accessible(uuid, uuid[])', 'EXECUTE'), 'only service_role can call accessible');
+SELECT set_eq($$SELECT u.id, l.id AS script FROM profiles.profiles u, scripts.store_page(u.id, false, 0, 500) l$$,
+  $$SELECT u.id, s.id AS script FROM profiles.profiles u, scripts.scripts s
+    WHERE scripts.can_view(u.id, s.id) AND (scripts.has_grant(u.id, s.id)
+      OR (NOT scripts.author_is_community(s.id) AND s.published)
+      OR (scripts.author_is_community(s.id) AND scripts.is_author(u.id, s.id)))$$,
+  'the store lists published official scripts, the account''s own community scripts and its grants');
+SELECT set_eq($$SELECT u.id, l.id AS script FROM profiles.profiles u, scripts.store_page(u.id, true, 0, 500) l$$,
+  $$SELECT u.id, s.id AS script FROM profiles.profiles u, scripts.scripts s WHERE scripts.can_view(u.id, s.id) AND scripts.author_is_community(s.id)$$,
+  'the community listing has every community script the account can view');
+SELECT is_empty($$SELECT 1 FROM profiles.profiles u, unnest(ARRAY[false, true]) c, scripts.store_page(u.id, c, 0, 500) l
+  WHERE l.can_access IS DISTINCT FROM scripts.can_access(u.id, l.id) OR l.granted IS DISTINCT FROM scripts.has_grant(u.id, l.id) OR l.community IS DISTINCT FROM scripts.author_is_community(l.id)$$,
+  'and each row says whether the account can run it, holds a grant and is a community script');
+SELECT results_eq($$SELECT id FROM scripts.store_page('00000000-0000-0000-0000-000000000003', true, 1, 1)$$,
+  $$SELECT id FROM scripts.store_page('00000000-0000-0000-0000-000000000003', true, 0, 500) OFFSET 1 LIMIT 1$$, 'pages follow the order of the whole listing');
+SELECT ok(NOT has_function_privilege('authenticated', 'scripts.store_page(uuid, boolean, integer, integer)', 'EXECUTE') AND NOT has_function_privilege('anon', 'scripts.store_page(uuid, boolean, integer, integer)', 'EXECUTE') AND has_function_privilege('service_role', 'scripts.store_page(uuid, boolean, integer, integer)', 'EXECUTE'), 'only service_role can call store_page');
 
 -- the community storage cap
 UPDATE profiles.profiles SET role = 'user' WHERE id = '00000000-0000-0000-0000-000000000001';

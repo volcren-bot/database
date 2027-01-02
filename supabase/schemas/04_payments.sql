@@ -430,7 +430,7 @@ CREATE OR REPLACE FUNCTION "payments"."session_fee"("p_user" "uuid", "p_rank" in
 $$;
 
 -- What starting the script now would cost the user: its price, the rank the session would take, the fee at that rank and the balance needed
-CREATE OR REPLACE FUNCTION "payments"."session_quote"("p_user" "uuid", "p_script" "uuid") RETURNS TABLE ("price" bigint, "rank" integer, "fee" bigint, "required" bigint)
+CREATE OR REPLACE FUNCTION "payments"."session_quote"("p_user" "uuid", "p_script" "uuid") RETURNS TABLE ("price" bigint, "rank" integer, "fee" bigint, "required" bigint, "injector" "text")
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO ''
     SET "row_security" TO 'off'
@@ -441,12 +441,13 @@ CREATE OR REPLACE FUNCTION "payments"."session_quote"("p_user" "uuid", "p_script
     SELECT CASE
       WHEN p.author = p_user OR profiles.min_role(p_user, 'tester'::profiles.roles) OR scripts.has_grant(p_user, p_script) THEN 0
       ELSE m.price
-    END AS price
+    END AS price, v.injector
     FROM scripts.protected p
     JOIN scripts.metadata m ON m.id = p.id
-    WHERE p.id = p_script
+    LEFT JOIN scripts.versions v ON v.id = p.id AND v.revision = p.revision
+    WHERE p.id = p_script AND scripts.can_view(p_user, p_script)
   )
-  SELECT priced.price, open.rank, payments.session_fee(p_user, open.rank), payments.required_balance(priced.price, payments.session_fee(p_user, open.rank))
+  SELECT priced.price, open.rank, payments.session_fee(p_user, open.rank), payments.required_balance(priced.price, payments.session_fee(p_user, open.rank)), priced.injector
   FROM priced, open;
 $$;
 
@@ -554,7 +555,7 @@ END;
 $$;
 
 -- Starts a session at a fixed price (service_role) and returns the live revision's files and the injector it runs on
-CREATE OR REPLACE FUNCTION "payments"."start_session"("p_user" "uuid", "p_script" "uuid") RETURNS TABLE ("session_id" "uuid", "revision" integer, "files" "text"[], "entry" "text", "rank" integer, "fee" bigint, "injector" "text")
+CREATE OR REPLACE FUNCTION "payments"."start_session"("p_user" "uuid", "p_script" "uuid") RETURNS TABLE ("session_id" "uuid", "revision" integer, "files" "text"[], "entry" "text", "rank" integer, "fee" bigint, "injector" "text", "price" bigint)
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     SET "row_security" TO 'off'
@@ -614,7 +615,7 @@ BEGIN
   VALUES (p_user, p_script, v_author, v_revision, v_price)
   RETURNING s.id INTO v_id;
 
-  RETURN QUERY SELECT v_id, v_revision, v_files, v_entry, v_rank, v_fee, v_injector;
+  RETURN QUERY SELECT v_id, v_revision, v_files, v_entry, v_rank, v_fee, v_injector, v_price;
 END;
 $$;
 

@@ -41,25 +41,17 @@ SELECT pg_temp.session('20000000-0000-0000-0000-000000000003', '10000000-0000-00
 SELECT pg_temp.session('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002');
 SELECT pg_temp.session('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002');
 
-SET LOCAL ROLE anon;
-SELECT results_eq('SELECT script_id, users FROM stats.online_per_script()',
+SELECT results_eq($$SELECT id, online FROM scripts.store_page('00000000-0000-0000-0000-000000000002', false, 0, 10)$$,
   $$VALUES ('10000000-0000-0000-0000-000000000001'::uuid, 2::bigint)$$,
-  'anonymous visitors only see the published script, without timed-out sessions');
-RESET ROLE;
+  'the listing counts the users online on a script, without timed-out sessions');
 
-SELECT set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-000000000002","role":"authenticated"}', true);
-SET LOCAL ROLE authenticated;
-SELECT results_eq('SELECT script_id, users FROM stats.online_per_script()',
-  $$VALUES ('10000000-0000-0000-0000-000000000001'::uuid, 2::bigint)$$,
-  'other users do not see the hidden script either');
-RESET ROLE;
-
-SELECT set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-000000000001","role":"authenticated"}', true);
-SET LOCAL ROLE authenticated;
-SELECT results_eq('SELECT script_id, users FROM stats.online_per_script() ORDER BY script_id',
+UPDATE scripts.scripts SET published = true WHERE id = '10000000-0000-0000-0000-000000000002';
+SELECT results_eq($$SELECT id, online FROM scripts.store_page('00000000-0000-0000-0000-000000000002', false, 0, 10) ORDER BY id$$,
   $$VALUES ('10000000-0000-0000-0000-000000000001'::uuid, 2::bigint), ('10000000-0000-0000-0000-000000000002'::uuid, 1::bigint)$$,
-  'the author sees their hidden script too, counting a user with two sessions once');
-RESET ROLE;
+  'and a user with two sessions once');
+
+UPDATE payments.sessions SET ended_at = now(), end_reason = 'stopped';
+SELECT is((SELECT sum(online) FROM scripts.store_page('00000000-0000-0000-0000-000000000002', false, 0, 10)), 0::numeric, 'an ended session is not online');
 
 SELECT * FROM finish();
 ROLLBACK;

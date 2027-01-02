@@ -1,6 +1,6 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT plan(54);
+SELECT plan(56);
 
 CREATE FUNCTION pg_temp.signup(p_id uuid, p_name text, p_role profiles.roles DEFAULT 'user') RETURNS void
     LANGUAGE plpgsql AS $$
@@ -184,6 +184,11 @@ INSERT INTO s SELECT 'z', session_id, rank, fee FROM payments.start_session('000
 SELECT pg_temp.older((SELECT id FROM s WHERE name = 'z'), interval '3 seconds');
 SELECT results_eq($$SELECT rank, fee, required FROM payments.session_quote('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000002')$$,
   $$VALUES (1, 0::bigint, 0::bigint)$$, 'a fee of zero turns the extra-session charge off');
+
+SELECT is((SELECT injector FROM payments.session_quote('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000002')),
+  (SELECT v.injector FROM scripts.versions v WHERE v.id = '10000000-0000-0000-0000-000000000002' AND v.revision = 1), 'a quote names the release the live revision runs on');
+UPDATE scripts.scripts SET published = false WHERE id = '10000000-0000-0000-0000-000000000002';
+SELECT is_empty($$SELECT * FROM payments.session_quote('00000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000002')$$, 'a script the account can''t view has no quote');
 
 -- clients can't call the billing functions
 SET LOCAL ROLE authenticated;

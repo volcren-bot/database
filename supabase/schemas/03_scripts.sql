@@ -746,11 +746,32 @@ CREATE OR REPLACE FUNCTION "scripts"."can_access"("script_id" "uuid") RETURNS bo
 $$;
 
 
-CREATE OR REPLACE FUNCTION "scripts"."accessible"("accesser_id" "uuid", "script_ids" "uuid"[]) RETURNS SETOF "uuid"
+CREATE OR REPLACE FUNCTION "scripts"."store_page"("p_user" "uuid", "p_community" boolean, "p_offset" integer, "p_limit" integer) RETURNS TABLE ("id" "uuid", "url" "text", "title" "text", "description" "text", "categories" "scripts"."category"[], "stage" "scripts"."stage", "type" "scripts"."type", "price" bigint, "revision" integer, "updated_at" timestamp with time zone, "queueable" boolean, "can_access" boolean, "community" boolean, "granted" boolean, "author" "text", "online" bigint)
     LANGUAGE "sql" STABLE
     SET "search_path" TO ''
     AS $$
-  SELECT i.id FROM unnest(script_ids) AS i(id) WHERE scripts.can_access(accesser_id, i.id);
+  WITH page AS MATERIALIZED (
+    SELECT s.id, s.url, s.title, s.description, m.categories, m.stage, m.type, m.price, p.revision, p.updated_at, p.queueable, k.community, k.granted, a.username
+    FROM scripts.scripts s
+    JOIN scripts.metadata m ON m.id = s.id
+    JOIN scripts.protected p ON p.id = s.id
+    JOIN profiles.profiles a ON a.id = p.author
+    CROSS JOIN LATERAL (SELECT a.role < 'scripter'::profiles.roles AS community, scripts.has_grant(p_user, s.id) AS granted) k
+    WHERE CASE
+        WHEN p_community THEN k.community
+        ELSE k.granted OR CASE WHEN k.community THEN p.author = p_user ELSE s.published END
+      END
+      AND scripts.can_view(p_user, s.id)
+    ORDER BY p.updated_at DESC, s.id
+    LIMIT p_limit OFFSET p_offset
+  )
+  SELECT page.id, page.url, page.title, page.description, page.categories, page.stage, page.type, page.price, NULLIF(page.revision, 0), page.updated_at, page.queueable,
+         scripts.can_access(p_user, page.id), page.community, page.granted, page.username,
+         (SELECT count(DISTINCT o.user_id) FROM payments.sessions o
+          WHERE o.script_id = page.id AND o.ended_at IS NULL
+            AND o.last_seen > now() - make_interval(mins => (SELECT c.session_timeout_minutes FROM payments.config c)))
+  FROM page
+  ORDER BY page.updated_at DESC, page.id;
 $$;
 
 
@@ -1618,8 +1639,8 @@ GRANT EXECUTE ON FUNCTION "scripts"."is_author"("user_id" "uuid", "script_id" "u
 REVOKE ALL ON FUNCTION "scripts"."can_access"("accesser_id" "uuid", "script_id" "uuid") FROM PUBLIC, "anon", "authenticated";
 GRANT EXECUTE ON FUNCTION "scripts"."can_access"("accesser_id" "uuid", "script_id" "uuid") TO "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."can_access"("script_id" "uuid") TO "anon", "authenticated", "service_role";
-REVOKE ALL ON FUNCTION "scripts"."accessible"("accesser_id" "uuid", "script_ids" "uuid"[]) FROM PUBLIC, "anon", "authenticated";
-GRANT EXECUTE ON FUNCTION "scripts"."accessible"("accesser_id" "uuid", "script_ids" "uuid"[]) TO "service_role";
+REVOKE ALL ON FUNCTION "scripts"."store_page"("p_user" "uuid", "p_community" boolean, "p_offset" integer, "p_limit" integer) FROM PUBLIC, "anon", "authenticated";
+GRANT EXECUTE ON FUNCTION "scripts"."store_page"("p_user" "uuid", "p_community" boolean, "p_offset" integer, "p_limit" integer) TO "service_role";
 GRANT EXECUTE ON FUNCTION "scripts"."can_view"("viewer_id" "uuid", "script_id" "uuid") TO "anon", "authenticated", "service_role";
 REVOKE ALL ON FUNCTION "scripts"."can_read_code"("script_id" "uuid") FROM PUBLIC, "anon";
 GRANT EXECUTE ON FUNCTION "scripts"."can_read_code"("script_id" "uuid") TO "authenticated", "service_role";
